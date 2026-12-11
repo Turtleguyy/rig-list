@@ -1,0 +1,9 @@
+# Never upload private files with `vercel deploy` (mirrors .gitignore).
+import/
+reference/
+.env*
+!.env.example
+.claude/
+*.pem
+node_modules/
+.next/

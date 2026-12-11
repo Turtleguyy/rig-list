@@ -1,0 +1,33 @@
+# --- Private: never commit (this repo is public) ---
+import/
+reference/
+.env*
+!.env.example
+.claude/settings.local.json
+*.pem
+
+# dependencies
+node_modules/
+/.pnp
+.pnp.*
+
+# testing
+/coverage
+
+# next.js
+.next/
+/out/
+/build
+
+# vercel
+.vercel/
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# misc
+.DS_Store
+npm-debug.log*
+.vercel
+.env*.local
