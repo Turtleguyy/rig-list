@@ -5,6 +5,9 @@ reference/
 !.env.example
 .claude/settings.local.json
 *.pem
+# Supabase CLI local state (project ref, pooler URL, versions)
+supabase/.temp/
+supabase/.branches/
 
 # dependencies
 node_modules/

@@ -7,3 +7,5 @@ reference/
 *.pem
 node_modules/
 .next/
+supabase/.temp/
+supabase/.branches/

@@ -1,53 +1,76 @@
 import { Suspense } from "react";
-import { connection } from "next/server";
-import { getSupabaseEnv } from "@/lib/env";
+import { redirect } from "next/navigation";
+import { createClient } from "@/lib/supabase/server";
+import { resolveCurrentList, type CurrentList } from "@/lib/lists";
+import { signOut } from "@/app/auth/actions";
 
-// Slice 1 hello-world: proves the deploy works on a phone and that the
-// Supabase env vars reach the server.
-export default function Home() {
+// Slice 2 placeholder: proves sign-in and the first-list bootstrap.
+// The real list screen arrives in slice 3.
+export default function Home({ searchParams }: PageProps<"/">) {
   return (
     <main
-      className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center gap-4 px-5"
+      className="mx-auto flex min-h-dvh w-full max-w-xl flex-col gap-4 px-5"
       style={{
         paddingTop: "max(1.5rem, env(safe-area-inset-top))",
         paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))",
       }}
     >
       <h1 className="text-3xl font-semibold tracking-tight">Rig List</h1>
-      <p className="text-muted">Hello from the lot. Slice 1 is deployed.</p>
-      <Suspense
-        fallback={<p className="text-sm text-muted">Supabase: checking…</p>}
-      >
-        <SupabaseStatus />
+      <Suspense fallback={<p className="text-muted">Loading your list…</p>}>
+        <CurrentListView searchParams={searchParams} />
       </Suspense>
     </main>
   );
 }
 
-async function SupabaseStatus() {
-  await connection(); // check on every request, not at build time
+async function CurrentListView({ searchParams }: { searchParams: PageProps<"/">["searchParams"] }) {
+  const supabase = await createClient();
+  const { data: auth } = await supabase.auth.getClaims();
+  const claims = auth?.claims;
+  if (!claims?.sub) redirect("/login");
 
-  const env = getSupabaseEnv();
-  let label = "not configured";
-  let ok = false;
+  const { list: requested } = await searchParams;
 
-  if (env) {
-    try {
-      const res = await fetch(`${env.url}/auth/v1/health`, {
-        headers: { apikey: env.publishableKey },
-        signal: AbortSignal.timeout(5000),
-        cache: "no-store",
-      });
-      ok = res.ok;
-      label = ok ? "reachable" : `error ${res.status}`;
-    } catch {
-      label = "unreachable";
-    }
+  let list: CurrentList;
+  let members: number;
+  try {
+    // A requested ?list= (e.g. just joined from an invite) wins; otherwise
+    // your first list, creating "Our rigs" the first time.
+    list = await resolveCurrentList(supabase, typeof requested === "string" ? requested : null);
+    const { count, error } = await supabase
+      .from("list_members")
+      .select("*", { count: "exact", head: true })
+      .eq("list_id", list.id);
+    if (error || count === null) throw new Error(error?.message ?? "no member count");
+    members = count;
+  } catch {
+    return (
+      <p role="alert" className="text-red-600 dark:text-red-400">
+        Couldn&apos;t load your list. Pull to refresh or try again.
+      </p>
+    );
   }
 
   return (
-    <p className="text-sm text-muted">
-      Supabase: {ok ? "✓" : "✗"} {label}
-    </p>
+    <>
+      <p className="text-muted">
+        Signed in as <span className="text-foreground">{String(claims.email ?? "")}</span>
+      </p>
+      <p>
+        List: <span className="font-medium">{list.name}</span>
+        <span className="text-muted">
+          {" "}
+          · {members} member{members === 1 ? "" : "s"}
+        </span>
+      </p>
+      <form action={signOut}>
+        <button
+          type="submit"
+          className="h-11 rounded-xl border border-black/15 px-4 text-base dark:border-white/20"
+        >
+          Sign out
+        </button>
+      </form>
+    </>
   );
 }
