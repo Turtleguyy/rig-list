@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { AuthScreen } from "@/app/auth/screen";
-import { SignInForm } from "@/app/auth/sign-in-form";
+import { SignInForm, SignInFormSkeleton } from "@/app/auth/sign-in-form";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { safeNext } from "@/lib/safe-next";
@@ -12,7 +12,7 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
         <h1 className="text-3xl font-semibold tracking-tight">Rig List</h1>
         <p className="mt-1 text-muted">Sign in with your email. No password needed.</p>
       </div>
-      <Suspense fallback={<SignInForm />}>
+      <Suspense fallback={<SignInFormSkeleton />}>
         <LoginBody searchParams={searchParams} />
       </Suspense>
     </AuthScreen>

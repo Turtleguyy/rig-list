@@ -43,7 +43,8 @@ async function CurrentListView({ searchParams }: { searchParams: PageProps<"/">[
       .eq("list_id", list.id);
     if (error || count === null) throw new Error(error?.message ?? "no member count");
     members = count;
-  } catch {
+  } catch (err) {
+    console.error("Home: couldn't load the current list:", err);
     return (
       <p role="alert" className="text-red-600 dark:text-red-400">
         Couldn&apos;t load your list. Pull to refresh or try again.

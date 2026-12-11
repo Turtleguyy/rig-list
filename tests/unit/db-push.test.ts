@@ -29,7 +29,8 @@ function runWithPath(path: string, envFile: string, ...args: string[]) {
 
 describe("db:push", () => {
   it("passes a URL with shell metacharacters through intact", () => {
-    const url = "postgresql://postgres.ref:p@ss&w0rd;$(touch x)`id`'\"@host.example:5432/postgres";
+    // The @ is percent-encoded (URL syntax); the shell characters are not.
+    const url = "postgresql://postgres.ref:p%40ss&w0rd;$(touch x)`id`'\"@host.example:5432/postgres";
     // Unquoted on purpose (dotenv allows it); a sourced shell would choke on it.
     const result = run(`SUPABASE_DB_URL=${url}\n`, "--dry-run");
     expect(result.status, result.stderr).toBe(0);

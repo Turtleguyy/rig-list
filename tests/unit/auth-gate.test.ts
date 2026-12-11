@@ -47,6 +47,19 @@ describe("authGate", () => {
     expect(authGate(req({ method: "GET", isServerAction: true }))).toEqual({ kind: "next" });
   });
 
+  it.each(["/robots.txt", "/sitemap.xml", "/manifest.json", "/sw.js", "/site.webmanifest", "/.well-known/security.txt"])(
+    "leaves public file %s open when signed out",
+    (pathname) => {
+      expect(authGate(req({ pathname }))).toEqual({ kind: "next" });
+    },
+  );
+
+  it("still guards pages and APIs that only look like files", () => {
+    expect(authGate(req({ pathname: "/robots" })).kind).toBe("redirect");
+    expect(authGate(req({ pathname: "/notes.txt/edit" })).kind).toBe("redirect");
+    expect(authGate(req({ pathname: "/api/export.json" }))).toEqual({ kind: "unauthorized" });
+  });
+
   it("answers signed-out API calls with 401", () => {
     expect(authGate(req({ pathname: "/api/research", method: "POST" }))).toEqual({ kind: "unauthorized" });
     expect(authGate(req({ pathname: "/api" }))).toEqual({ kind: "unauthorized" });

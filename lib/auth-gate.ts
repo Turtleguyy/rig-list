@@ -19,8 +19,17 @@ export type GateDecision =
 const PUBLIC_PATHS = ["/login"];
 const PUBLIC_PREFIXES = ["/invite/", "/auth/"];
 
+// Public files and metadata routes (robots.txt, sitemap.xml, manifest.json,
+// service worker .js, …) must never bounce to /login. App pages never end in
+// an extension. Images and favicon.ico skip the proxy in its matcher.
+const PUBLIC_FILE = /\.(?:txt|xml|json|js|webmanifest|map)$/i;
+
 export function isPublicPath(pathname: string) {
   return PUBLIC_PATHS.includes(pathname) || PUBLIC_PREFIXES.some((p) => pathname.startsWith(p));
+}
+
+export function isPublicFile(pathname: string) {
+  return PUBLIC_FILE.test(pathname);
 }
 
 export function authGate(req: GateInput): GateDecision {
@@ -30,6 +39,8 @@ export function authGate(req: GateInput): GateDecision {
   if (req.pathname === "/api" || req.pathname.startsWith("/api/")) {
     return { kind: "unauthorized" };
   }
+
+  if (isPublicFile(req.pathname)) return { kind: "next" };
 
   // Only page navigations get sent to /login. A redirect (307) would replay a
   // POST or Server Action against /login, so those go through and fail

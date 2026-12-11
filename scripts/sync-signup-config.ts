@@ -1,13 +1,15 @@
 // Copies ALLOWED_SIGNUP_EMAILS and OPEN_SIGNUP into the database, where the
 // "before user created" auth hook reads them (Postgres can't read Vercel env).
 //
-//   npm run sync:signup-config            (reads .env.local)
-//   On Vercel: runs before `next build`, production deploys only.
+//   npm run sync:signup-config            (reads .env.local; always runs)
+//   On Vercel: runs after a successful `next build`, production deploys only.
 import { createClient } from "@supabase/supabase-js";
+import { parseSignupConfig, skipReason } from "../lib/signup-config";
 
 async function main() {
-  if (process.env.VERCEL && process.env.VERCEL_ENV !== "production") {
-    console.log(`sync-signup-config: skipped (VERCEL_ENV=${process.env.VERCEL_ENV}).`);
+  const skip = skipReason(process.env);
+  if (skip) {
+    console.log(`sync-signup-config: skipped (${skip}).`);
     return;
   }
 
@@ -17,11 +19,7 @@ async function main() {
     throw new Error("sync-signup-config: NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY are required.");
   }
 
-  const emails = (process.env.ALLOWED_SIGNUP_EMAILS ?? "")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  const open = (process.env.OPEN_SIGNUP ?? "").trim().toLowerCase() === "true";
+  const { emails, open } = parseSignupConfig(process.env);
 
   const supabase = createClient(url, secret, { auth: { persistSession: false } });
   const { error } = await supabase.rpc("set_signup_config", {

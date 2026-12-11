@@ -56,3 +56,15 @@ export function SignInForm({ inviteToken, next }: { inviteToken?: string; next?:
     </form>
   );
 }
+
+// Suspense fallback while the page reads ?next= and the session: same shape,
+// but inert, so nothing can be submitted without the real `next`.
+export function SignInFormSkeleton() {
+  return (
+    <div aria-busy="true" className="flex flex-col gap-3">
+      <span className="text-sm font-medium">Email</span>
+      <div className="h-12 rounded-xl border border-black/15 dark:border-white/20" />
+      <div className="h-12 rounded-xl bg-foreground opacity-60" />
+    </div>
+  );
+}

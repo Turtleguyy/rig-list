@@ -40,6 +40,9 @@ export async function GET(request: NextRequest) {
       url.searchParams.set("error", "invite");
       return NextResponse.redirect(url);
     }
+    // accept_invite dropped invite_token from the user's metadata; refresh so
+    // the session cookie's JWT stops carrying it. Best-effort.
+    await supabase.auth.refreshSession();
     // Land on the list just joined, not the user's oldest list.
     return NextResponse.redirect(new URL(listPath(listId as string), request.url));
   }

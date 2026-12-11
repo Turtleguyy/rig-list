@@ -1,7 +1,9 @@
 // Applies supabase/migrations to the remote database.
 //   npm run db:push                 (extra args pass through, e.g. -- --dry-run)
 // Env comes from `node --env-file=.env.local` (dotenv syntax), never from
-// sourcing the file as shell code, so passwords with & ; $ ( ) are safe.
+// sourcing the file as shell code, so shell characters like & ; $ ( ) need no
+// quoting or escaping. URL syntax still applies: a password containing
+// @ # / ? % : must be percent-encoded in SUPABASE_DB_URL (see .env.example).
 import { spawnSync } from "node:child_process";
 
 const dbUrl = process.env.SUPABASE_DB_URL;
