@@ -1,10 +1,13 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { UnsavedBanner } from "./_ui/saves";
+import { ServiceWorker } from "./_ui/service-worker";
 
 export const metadata: Metadata = {
   title: "Rig List",
   description: "Shop for a fifth wheel together.",
+  // Opened from the home screen, it runs full-screen like an app.
+  appleWebApp: { capable: true, title: "Rig List", statusBarStyle: "default" },
 };
 
 export const viewport: Viewport = {
@@ -26,6 +29,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full">
         {children}
         <UnsavedBanner />
+        <ServiceWorker />
       </body>
     </html>
   );

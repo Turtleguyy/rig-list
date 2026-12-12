@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { db } from "@/lib/supabase/client";
 import type { Criterion, Group } from "@/lib/rig-types";
 import { orderGroups, reorder } from "@/lib/sections";
@@ -11,6 +11,9 @@ import { expectRow, useSaves } from "@/app/_ui/saves";
 import { settle } from "@/lib/save-queue";
 import { ConfirmSheet, buttonClass, inputClass } from "@/app/_ui/sheet";
 import { signOut } from "@/app/auth/actions";
+import { clearSnapshot } from "@/lib/offline/snapshot";
+import { outbox } from "@/lib/offline/outbox-store";
+
 
 export type SettingsData = {
   list: { id: string; name: string; context: string };
@@ -311,7 +314,8 @@ export function SettingsView({ data }: { data: SettingsData }) {
         <AddRow placeholder="New group, e.g. Two bedrooms" button="Add group" onAdd={addGroup} />
       </Card>
 
-      <form action={signOut} className="pt-4">
+      {/* The copy of the list kept for offline use goes with the session. */}
+      <form action={signOut} onSubmit={forgetOnSignOut} className="pt-4">
         <button type="submit" className={buttonClass("secondary")}>
           Sign out
         </button>
@@ -453,4 +457,23 @@ function AddCriterion({ onAdd }: { onAdd: (name: string, kind: Criterion["kind"]
       <AddRow placeholder="New criterion, e.g. Washer / dryer" button="Add" onAdd={(name) => onAdd(name, kind)} />
     </div>
   );
+}
+
+/**
+ * Nothing of yours stays on the phone after sign-out: the offline copy and
+ * anything still queued go. Unsent changes would be lost, so ask first.
+ */
+function forgetOnSignOut(e: FormEvent<HTMLFormElement>) {
+  const waiting = outbox.items().length;
+  if (
+    waiting &&
+    !window.confirm(
+      `${waiting} change${waiting === 1 ? " hasn't" : "s haven't"} been sent yet. Sign out anyway and lose ${waiting === 1 ? "it" : "them"}?`,
+    )
+  ) {
+    e.preventDefault();
+    return;
+  }
+  void clearSnapshot();
+  void outbox.clear();
 }

@@ -2,7 +2,17 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import { useOffline } from "next/offline";
 import { db } from "@/lib/supabase/client";
 import type { ListData } from "@/lib/list-data";
 import type { CriterionResult, FieldMeta, Rig, RigCriterion, RigDetail, RigNote, Status } from "@/lib/rig-types";
@@ -11,7 +21,7 @@ import { extractYear, findDuplicate, rigTitle } from "@/lib/rig-name";
 import { formatShortMoney } from "@/lib/format";
 import { newId } from "@/lib/uuid";
 import { NotSavedChip, expectRow, sequence, useSaves } from "@/app/_ui/saves";
-import { settle } from "@/lib/save-queue";
+import { settle, type Outcome } from "@/lib/save-queue";
 import { busyIds } from "@/lib/save-store";
 import { mergeFresh } from "@/lib/merge-fresh";
 import { saveDetailLine } from "@/lib/detail-save";
@@ -28,6 +38,32 @@ import { startResearch } from "@/lib/research-client";
 import { awaitingResearch } from "@/lib/research-status";
 import { serverNow, syncServerClock } from "@/lib/server-clock";
 import { removePhoto } from "./actions";
+import type { Measurement, MeasurementDraft, ParsedRow } from "@/lib/measurements";
+import { outbox } from "@/lib/offline/outbox-store";
+import {
+  applyQueued,
+  itemRigId,
+  mergeMeasureRows,
+  outboxKey,
+  type NewOutboxItem,
+  type OutboxItem,
+} from "@/lib/offline/outbox";
+import { saveSnapshot } from "@/lib/offline/snapshot";
+import { OfflineBanner } from "./offline-banner";
+
+/** Outbox items being sent right now ("key@seq"), so a flush never sends one twice at once. */
+const sending = new Set<string>();
+/** Drafts being read right now. */
+const parsing = new Set<string>();
+/**
+ * Removed on this phone this session. A refresh that read the list before
+ * the delete landed (or while it's failing) must not bring them back, and
+ * the outbox must not send them again.
+ */
+const deletingRigs = new Set<string>();
+const deletedMeasurements = new Set<string>();
+const discardedDrafts = new Set<string>();
+const NO_ITEMS: OutboxItem[] = [];
 
 /**
  * Your latest loan state per user and list, kept for the life of the tab like
@@ -77,14 +113,47 @@ function acknowledgeLoan(memoryKey: string, version: number) {
   }
 }
 
-export function ListView({ data, me }: { data: ListData; me: string }) {
+/**
+ * The list screen. `mode` "saved" = drawn from the copy kept on this phone
+ * (no signal at launch, see app/offline): read-only except Measure, your
+ * notes and quick add, which queue in the outbox until there's signal.
+ */
+export function ListView({
+  data,
+  me,
+  mode = "live",
+  savedAt,
+}: {
+  data: ListData;
+  me: string;
+  mode?: "live" | "saved";
+  /** When the saved copy was made (mode "saved"). */
+  savedAt?: number;
+}) {
   const { list, criteria, members } = data;
   const router = useRouter();
+  const live = mode === "live";
+  const networkOffline = useOffline();
+  const offline = !live || networkOffline;
   const groups = useMemo(() => orderGroups(data.groups), [data.groups]);
-  const [rigs, setRigs] = useState(() => withStartFailures(pendingEdits.apply(data.rigs)));
+  // What's queued on this phone shows right away (it's already in memory
+  // when you come back to the list; after a restart, once storage is read).
+  const [queuedStart] = useState(() => applyQueued(data, outbox.items(), me, data.list.id));
+  const [rigs, setRigs] = useState(() => withStartFailures(pendingEdits.apply(queuedStart.rigs)));
   const [rigGroups, setRigGroups] = useState(data.rigGroups);
   const [rigCriteria, setRigCriteria] = useState(data.rigCriteria);
-  const [notes, setNotes] = useState(data.notes);
+  const [notes, setNotes] = useState(queuedStart.notes);
+  const [measurements, setMeasurements] = useState<Measurement[]>(queuedStart.measurements);
+  const [drafts, setDrafts] = useState<MeasurementDraft[]>(queuedStart.drafts);
+  const queuedItems = useSyncExternalStore(outbox.subscribe, outbox.items, () => NO_ITEMS);
+  const myQueue = useMemo(
+    () => queuedItems.filter((i) => i.userId === me && i.listId === list.id),
+    [queuedItems, me, list.id],
+  );
+  const queuedRigIds = useMemo(
+    () => new Set(myQueue.flatMap((i) => (i.kind === "rig" ? [i.row.id] : []))),
+    [myQueue],
+  );
   const [details, setDetails] = useState(data.details);
   const [fieldMeta, setFieldMeta] = useState(data.fieldMeta);
   // Your loan numbers. The save store is app-wide, so the key names the list:
@@ -120,12 +189,19 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
       busyIds(snapshot),
       { edits: pendingEdits.get, saving: (key) => !!(snapshot.pending[key] || snapshot.failed[key]), me },
     );
-    setRigs(withStartFailures(merged.rigs));
+    const items = outbox.items();
+    const measured = mergeMeasureRows(data, { measurements, drafts }, items, me, list.id);
+    const queued = applyQueued({ ...merged, ...measured }, items, me, list.id);
+    queued.measurements = queued.measurements.filter((m) => !deletedMeasurements.has(m.id));
+    queued.drafts = queued.drafts.filter((d) => !discardedDrafts.has(d.id));
+    setRigs(withStartFailures(queued.rigs));
     setRigGroups(merged.rigGroups);
     setRigCriteria(merged.rigCriteria);
     setDetails(merged.details);
     setFieldMeta(merged.fieldMeta);
-    setNotes(merged.notes);
+    setNotes(queued.notes);
+    setMeasurements(queued.measurements);
+    setDrafts(queued.drafts);
     setLoanSync(mergeFreshPrefs(loanSync, data.prefs, loanBusy));
   }
   const { flags: open, setFlag: setOpen } = useStoredFlags(`rig-list:sections:${list.id}`);
@@ -134,6 +210,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
   const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const sections = useMemo(() => buildSections(rigs, groups, rigGroups), [rigs, groups, rigGroups]);
+  const myDrafts = useMemo(() => drafts.filter((d) => d.author_id === me), [drafts, me]);
   const summary = useMemo(() => summarize(rigs, groups, rigGroups), [rigs, groups, rigGroups]);
   const isOpen = useCallback((key: string) => open[key] ?? key !== "closed", [open]);
 
@@ -163,6 +240,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
   useEffect(() => () => clearTimeout(refreshTimer.current), []);
 
   useEffect(() => {
+    if (!live) return;
     const supabase = db();
     let stopped = false;
     // The socket must carry the user's token before joining: without it the
@@ -190,7 +268,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
       stopped = true;
       void supabase.removeChannel(channel);
     };
-  }, [list.id, refresh]);
+  }, [list.id, refresh, live]);
 
   // The card's research state depends on the clock (time-outs, a rig whose
   // research never started), so it re-renders every so often while waiting.
@@ -208,7 +286,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
   }, [researching]);
 
   useEffect(() => {
-    if (!researching) return;
+    if (!researching || offline) return;
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
       refresh();
@@ -222,7 +300,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
       document.removeEventListener("visibilitychange", onVisible);
       clearInterval(poll);
     };
-  }, [researching, refresh]);
+  }, [researching, refresh, offline]);
 
   /** Opens the rig's section, scrolls to its card and highlights it briefly. */
   const reveal = useCallback(
@@ -282,6 +360,171 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
     },
     [rigs, patchRig],
   );
+
+  const offlineRef = useRef(offline);
+  const snapshotRef = useRef(snapshot);
+  const researchRef = useRef(research);
+  const draftsRef = useRef(drafts);
+  useEffect(() => {
+    offlineRef.current = offline;
+    snapshotRef.current = snapshot;
+    researchRef.current = research;
+    draftsRef.current = drafts;
+  });
+
+  /** Reads a dictation on the server. No signal: it stays pending, to be read later. */
+  const parseDraft = useCallback(async (draftId: string) => {
+    if (parsing.has(draftId) || discardedDrafts.has(draftId)) return;
+    parsing.add(draftId);
+    try {
+      const res = await fetch("/api/measure/parse", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ draftId }),
+      });
+      const body = (await res.json().catch(() => null)) as { status?: string; rows?: ParsedRow[]; error?: string } | null;
+      const status = body?.status;
+      if (status === "parsed" || status === "failed") {
+        setDrafts((prev) =>
+          prev.map((d) =>
+            d.id !== draftId
+              ? d
+              : status === "parsed"
+                ? { ...d, status, parsed: { rows: body?.rows ?? [] } }
+                : { ...d, status, parsed: { error: body?.error ?? "Couldn't read it." } },
+          ),
+        );
+      }
+    } catch {
+      // no signal: read it when the connection comes back
+    } finally {
+      parsing.delete(draftId);
+    }
+  }, []);
+
+  /**
+   * Sends everything queued on this phone, oldest first, each through its
+   * rig's save queue (so a rig's insert lands before its note or
+   * measurements). An item leaves the outbox only once the server has it; a
+   * failure shows "Not saved · Retry" and the item stays queued (and stored).
+   */
+  const flush = useCallback(() => {
+    if (!live || offlineRef.current) return;
+    for (const item of outbox.items()) {
+      if (item.userId !== me) continue;
+      const tag = `${item.key}@${item.seq}`;
+      const rigId = itemRigId(item);
+      if (sending.has(tag) || deletingRigs.has(rigId)) continue;
+      sending.add(tag);
+      let key: string;
+      let write: () => PromiseLike<Outcome>;
+      let after: (() => void) | undefined;
+      if (item.kind === "rig") {
+        key = `${rigId}:insert`;
+        write = () =>
+          sequence(
+            () => db().from("rigs").upsert(item.row, { onConflict: "id", ignoreDuplicates: true }),
+            () => db().from("rig_field_meta").upsert(item.meta, { onConflict: "rig_id,field" }),
+          );
+        // If this never happens (no signal), the card offers Retry after a minute.
+        after = () => void researchRef.current(rigId);
+      } else if (item.kind === "note") {
+        key = `${rigId}:note`;
+        write = () =>
+          item.body
+            ? db()
+                .from("rig_notes")
+                .upsert({ rig_id: rigId, author_id: me, body: item.body }, { onConflict: "rig_id,author_id" })
+            : db().from("rig_notes").delete().eq("rig_id", rigId).eq("author_id", me);
+      } else if (item.kind === "draft") {
+        const d = item.draft;
+        key = `${rigId}:draft:${d.id}`;
+        write = () =>
+          db()
+            .from("measurement_drafts")
+            .upsert({ id: d.id, rig_id: d.rig_id, raw_text: d.raw_text, status: "pending" }, { onConflict: "id", ignoreDuplicates: true });
+        after = () => void parseDraft(d.id);
+      } else {
+        key = `${rigId}:measure:${item.key}`;
+        const rows = item.rows.map((m) => ({
+          id: m.id,
+          rig_id: m.rig_id,
+          area: m.area,
+          dimension: m.dimension,
+          value_in: m.value_in,
+          note: m.note,
+          source: m.source,
+          origin: m.origin,
+          verified: m.verified,
+          taken_at: m.taken_at,
+        }));
+        write = () =>
+          sequence(
+            ...(rows.length
+              ? [() => db().from("rig_measurements").upsert(rows, { onConflict: "id", ignoreDuplicates: true })]
+              : []),
+            ...(item.draftIds.length
+              ? [() => db().from("measurement_drafts").update({ status: "saved" }).in("id", item.draftIds)]
+              : []),
+          );
+      }
+      void save(
+        key,
+        async () => {
+          const outcome = await write();
+          if (!outcome.error) {
+            await outbox.remove(item.key, item.seq);
+            // Here, not after save() resolves: a save that lands through the
+            // Retry chip runs this too.
+            after?.();
+          }
+          return outcome;
+        },
+        rigId,
+      ).finally(() => sending.delete(tag));
+    }
+    // Dictations on the server that never got read (signal dropped in between).
+    const queuedDrafts = new Set(outbox.items().flatMap((i) => (i.kind === "draft" ? [i.draft.id] : [])));
+    for (const d of draftsRef.current) {
+      if (d.author_id === me && d.status === "pending" && !queuedDrafts.has(d.id)) void parseDraft(d.id);
+    }
+  }, [live, me, save, parseDraft]);
+
+  /** On this phone first (it survives a force-quit), then sent if there's signal. */
+  const queue = useCallback(
+    async (item: NewOutboxItem) => {
+      await outbox.put(item);
+      flush();
+    },
+    [flush],
+  );
+
+  // After a restart, what's stored comes back on screen, then goes out.
+  useEffect(() => {
+    let stopped = false;
+    void outbox.ready().then(() => {
+      if (stopped) return;
+      const items = outbox.items();
+      setRigs((prev) => applyQueued({ rigs: prev, notes: [], measurements: [], drafts: [] }, items, me, list.id).rigs);
+      setNotes((prev) => applyQueued({ rigs: [], notes: prev, measurements: [], drafts: [] }, items, me, list.id).notes);
+      setMeasurements((prev) => applyQueued({ rigs: [], notes: [], measurements: prev, drafts: [] }, items, me, list.id).measurements);
+      setDrafts((prev) => applyQueued({ rigs: [], notes: [], measurements: [], drafts: prev }, items, me, list.id).drafts);
+      flush();
+    });
+    return () => {
+      stopped = true;
+    };
+  }, [flush, me, list.id]);
+
+  // Signal is back: send what waited, and re-read the list.
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    if (live && wasOffline.current && !offline) {
+      flush();
+      refresh();
+    }
+    wasOffline.current = offline;
+  }, [live, offline, flush, refresh]);
 
   /**
    * Edited by us: origin 'user', verified, so research never overwrites it.
@@ -370,31 +613,99 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         const existing = notes.find((n) => n.rig_id === rigId && n.author_id === me);
         const trimmed = body.trim();
         if ((existing?.body ?? "") === trimmed) return;
-        if (!trimmed) {
-          setNotes((prev) => prev.filter((n) => n !== existing));
-          void save(
-            `${rigId}:note`,
-            () => db().from("rig_notes").delete().eq("rig_id", rigId).eq("author_id", me),
-            rigId,
-          );
-          return;
-        }
-        const note: RigNote = {
-          id: existing?.id ?? newId(),
+        const note: RigNote | null = trimmed
+          ? {
+              id: existing?.id ?? newId(),
+              rig_id: rigId,
+              author_id: me,
+              body: trimmed,
+              updated_at: new Date().toISOString(),
+            }
+          : null;
+        setNotes((prev) => [...prev.filter((n) => n !== existing), ...(note ? [note] : [])]);
+        // On this phone first, so a note typed with no signal survives a force-quit.
+        void queue({ kind: "note", key: outboxKey.note(rigId), rigId, body: trimmed, note, userId: me, listId: list.id });
+      },
+
+      dictate(rigId: string, text: string) {
+        const draft: MeasurementDraft = {
+          id: newId(),
           rig_id: rigId,
           author_id: me,
-          body: trimmed,
-          updated_at: new Date().toISOString(),
+          raw_text: text,
+          status: "pending",
+          parsed: null,
+          created_at: new Date().toISOString(),
         };
-        setNotes((prev) => [...prev.filter((n) => n !== existing), note]);
-        void save(
-          `${rigId}:note`,
-          () =>
-            db()
-              .from("rig_notes")
-              .upsert({ rig_id: rigId, author_id: me, body: trimmed }, { onConflict: "rig_id,author_id" }),
+        setDrafts((prev) => [...prev, draft]);
+        void queue({ kind: "draft", key: outboxKey.draft(draft.id), draft, userId: me, listId: list.id });
+      },
+
+      confirmMeasurements(rigId: string, rows: ParsedRow[], draftIds: string[]) {
+        const at = new Date().toISOString();
+        const full: Measurement[] = rows.map((r) => ({
+          id: newId(),
+          rig_id: rigId,
+          ...r,
+          source: "tape",
+          origin: "user",
+          verified: true,
+          taken_by: me,
+          taken_at: at,
+          created_at: at,
+        }));
+        setMeasurements((prev) => [...prev, ...full]);
+        setDrafts((prev) => prev.filter((d) => !draftIds.includes(d.id)));
+        say(`Saved ${full.length} measurement${full.length === 1 ? "" : "s"}${offlineRef.current ? " on this phone" : ""}.`);
+        void queue({
+          kind: "measurements",
+          key: outboxKey.measurements(newId()),
           rigId,
+          rows: full,
+          draftIds,
+          userId: me,
+          listId: list.id,
+        });
+      },
+
+      retryParse(draftId: string) {
+        setDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, status: "pending", parsed: null } : d)));
+        void parseDraft(draftId);
+      },
+
+      discardDraft(draft: MeasurementDraft) {
+        discardedDrafts.add(draft.id);
+        setDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+        const insertKey = `${draft.rig_id}:draft:${draft.id}`;
+        const queued = outbox.items().find((i) => i.key === outboxKey.draft(draft.id));
+        // Tried before (sending now, or failed: its request may still have
+        // landed), or already on the server: it needs a delete there too.
+        const tried =
+          !queued ||
+          [...sending].some((t) => t.startsWith(`${queued.key}@`)) ||
+          !!(snapshotRef.current.pending[insertKey] || snapshotRef.current.failed[insertKey]);
+        if (queued) void outbox.remove(queued.key, queued.seq);
+        discard(insertKey); // no Retry for its insert any more
+        if (!tried) return; // never left the phone: forgetting it is enough
+        // In the rig's queue, so it runs after an insert still in flight.
+        void save(
+          `${draft.rig_id}:draft-del:${draft.id}`,
+          () => db().from("measurement_drafts").delete().eq("id", draft.id),
+          draft.rig_id,
         );
+      },
+
+      deleteMeasurement(m: Measurement) {
+        deletedMeasurements.add(m.id);
+        setMeasurements((prev) => prev.filter((x) => x.id !== m.id));
+        // Queued in the rig's order: after an insert still in flight.
+        void save(`${m.rig_id}:measure-del:${m.id}`, () => db().from("rig_measurements").delete().eq("id", m.id), m.rig_id);
+        // Still queued in a batch: send the batch without it. (Kept even if
+        // empty: it also marks its drafts saved.)
+        const batch = outbox.items().find((i) => i.kind === "measurements" && i.rows.some((r) => r.id === m.id));
+        if (batch?.kind === "measurements") {
+          void queue({ ...batch, rows: batch.rows.filter((r) => r.id !== m.id) } as NewOutboxItem);
+        }
       },
 
       updateRig: editRig,
@@ -455,11 +766,21 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         // Not optimistic: it's behind a confirm, and a "deleted" card that
         // comes back would be worse than a short wait. Queued behind the rig's
         // pending writes, so it can't run before the insert lands.
+        // Nothing queued for it goes out meanwhile (an insert sent after the
+        // delete would bring it back).
+        deletingRigs.add(rigId);
         const { error } = await enqueue(rigId, () =>
           // No row to delete (its insert never landed) is fine: it's gone either way.
           settle(() => db().from("rigs").delete().eq("id", rigId)),
         );
-        if (error) return error.message;
+        if (error) {
+          deletingRigs.delete(rigId);
+          return error.message;
+        }
+        // Gone: so is everything queued for it (insert, note, dictations, measurements).
+        for (const item of outbox.items()) if (itemRigId(item) === rigId) void outbox.remove(item.key, item.seq);
+        setMeasurements((prev) => prev.filter((m) => m.rig_id !== rigId));
+        setDrafts((prev) => prev.filter((d) => d.rig_id !== rigId));
         setRigs((prev) => prev.filter((r) => r.id !== rigId));
         setRigGroups((prev) => {
           const next = { ...prev };
@@ -473,7 +794,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         return null;
       },
     }),
-    [save, enqueue, discard, patchRig, editRig, research, markOurs, list.id, notes, me],
+    [save, enqueue, discard, patchRig, editRig, research, markOurs, list.id, notes, me, queue, parseDraft, say],
   );
 
   // Every change writes the whole row. Reset (null) writes custom = false, so
@@ -509,6 +830,28 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
     [save, me, list.id, loanKey, memoryKey, defaultLoan],
   );
   const resetLoan = useCallback(() => writeLoan(null), [writeLoan]);
+
+  // Keep a copy of the list on this phone, for opening it with no signal.
+  // What's on screen, so your own saved changes are in it too.
+  useEffect(() => {
+    if (!live) return;
+    const timer = setTimeout(() => {
+      void saveSnapshot(me, {
+        ...data,
+        rigs,
+        rigGroups,
+        rigCriteria,
+        details,
+        fieldMeta,
+        notes,
+        measurements,
+        drafts,
+        prefs: { prefs: loanSync.prefs, version: data.prefs.version },
+        readAt: serverNow(),
+      });
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [live, me, data, rigs, rigGroups, rigCriteria, details, fieldMeta, notes, measurements, drafts, loanSync.prefs]);
 
   const addRig = useCallback(
     (input: QuickAddInput) => {
@@ -574,36 +917,61 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         ...row,
       };
       setRigs((prev) => [...prev, rig]);
-      // What we typed is ours; research fills the rest later.
+      // What we typed is ours; research fills the rest later. Queued on this
+      // phone first; research starts once the row is on the server.
       const meta = userFieldMeta(id, quickAddFields(input));
-      void save(
-        `${id}:insert`,
-        () =>
-          sequence(
-            () => db().from("rigs").upsert(row, { onConflict: "id", ignoreDuplicates: true }),
-            () => db().from("rig_field_meta").upsert(meta, { onConflict: "rig_id,field" }),
-          ),
-        id,
-      ).then((saved) => {
-        // Research starts once the row exists. If this never happens (no
-        // signal), the card offers Retry after a minute.
-        if (saved) void research(id);
-      });
+      void queue({ kind: "rig", key: outboxKey.rig(id), row, meta, rig, userId: me, listId: list.id });
       reveal(id, "ungrouped");
     },
-    [rigs, list.id, save, editRig, say, reveal, research],
+    [rigs, list.id, editRig, say, reveal, queue, me],
   );
+
+  // With no signal, the list is read-only: only Measure, your note and quick
+  // add work (they queue on this phone). Controls are disabled too; this
+  // catches the rest (e.g. Confirm in a sheet opened before signal dropped).
+  const cardActions: RigActions = useMemo(() => {
+    if (!offline) return actions;
+    const message = "You're offline. That can wait until you have signal.";
+    const blocked = () => say(message);
+    return {
+      ...actions,
+      setStatus: blocked,
+      setGroup: blocked,
+      setCriterion: blocked,
+      updateRig: blocked,
+      research: blocked,
+      confirmFields: blocked,
+      confirmCriterion: blocked,
+      saveDetail: blocked,
+      removePhoto: blocked,
+      deleteMeasurement: blocked,
+      retryParse: blocked,
+      deleteRig: async () => message,
+    };
+  }, [offline, actions, say]);
 
   return (
     <>
+      {offline ? (
+        <OfflineBanner savedAt={live ? null : (savedAt ?? null)} waiting={myQueue.length} />
+      ) : null}
       <header className="flex items-start justify-between gap-3">
         <h1 className="pt-1.5 text-2xl font-semibold tracking-tight">{list.name}</h1>
-        <Link
-          href={`/settings?list=${encodeURIComponent(list.id)}`}
-          className="flex h-11 shrink-0 items-center rounded-xl border border-line bg-surface px-3 text-base"
-        >
-          Settings
-        </Link>
+        {offline ? (
+          <span
+            aria-disabled="true"
+            className="flex h-11 shrink-0 items-center rounded-xl border border-line bg-surface px-3 text-base opacity-60"
+          >
+            Settings
+          </span>
+        ) : (
+          <Link
+            href={`/settings?list=${encodeURIComponent(list.id)}`}
+            className="flex h-11 shrink-0 items-center rounded-xl border border-line bg-surface px-3 text-base"
+          >
+            Settings
+          </Link>
+        )}
       </header>
 
       <ul
@@ -625,12 +993,13 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         terms={loan}
         isCustom={!!loanSync.prefs}
         unavailable={loanSync.prefs === undefined}
+        offline={offline}
         onChange={writeLoan}
         onReset={resetLoan}
       />
       <NotSavedChip failed={failed} prefix={loanKey} label="Loan numbers not saved" />
 
-      {criteria.length === 0 ? (
+      {criteria.length === 0 && !offline ? (
         <Link
           href={`/settings?list=${encodeURIComponent(list.id)}#matters`}
           className="block rounded-xl border border-dashed border-accent bg-surface p-4 text-base"
@@ -680,7 +1049,11 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
                     me={me}
                     loan={loan}
                     failed={failed}
-                    actions={actions}
+                    actions={cardActions}
+                    measurements={measurements}
+                    drafts={myDrafts}
+                    offline={offline}
+                    queued={queuedRigIds.has(rig.id)}
                   />
                 ))
               ) : (

@@ -16,7 +16,8 @@ export type GateDecision =
   | { kind: "redirect"; pathname: "/login"; next: string | null }
   | { kind: "unauthorized" };
 
-const PUBLIC_PATHS = ["/login"];
+// /offline is the app shell the service worker keeps: no data in it.
+const PUBLIC_PATHS = ["/login", "/offline"];
 const PUBLIC_PREFIXES = ["/invite/", "/auth/"];
 
 // Public files and metadata routes (robots.txt, sitemap.xml, manifest.json,

@@ -16,7 +16,7 @@ describe("authGate", () => {
     expect(authGate(req({ signedIn: true, method: "POST", pathname: "/api/research" }))).toEqual({ kind: "next" });
   });
 
-  it.each(["/login", "/invite/abc123", "/auth/confirm"])("leaves public path %s open", (pathname) => {
+  it.each(["/login", "/offline", "/invite/abc123", "/auth/confirm"])("leaves public path %s open", (pathname) => {
     expect(authGate(req({ pathname }))).toEqual({ kind: "next" });
   });
 

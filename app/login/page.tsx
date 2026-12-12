@@ -4,6 +4,7 @@ import { SignInForm, SignInFormSkeleton } from "@/app/auth/sign-in-form";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { safeNext } from "@/lib/safe-next";
+import { ForgetSavedCopy } from "@/app/_ui/forget-saved-copy";
 
 export default function LoginPage({ searchParams }: PageProps<"/login">) {
   return (
@@ -31,6 +32,8 @@ async function LoginBody({ searchParams }: { searchParams: PageProps<"/login">["
 
   return (
     <>
+      {/* Signed out (a signed-in visitor was sent on above): the offline copy goes. */}
+      <ForgetSavedCopy />
       {linkError ? (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           That sign-in link didn&apos;t work or has expired. Send a new one.

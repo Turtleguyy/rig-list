@@ -26,8 +26,17 @@ import type { RigPatch } from "@/lib/rig-edit";
 import { assumptionsLine, computeLoan, type LoanTerms } from "@/lib/loan";
 import { researchView } from "@/lib/research-status";
 import { AiValue, DetailSheet, SourceSheet, UnverifiedTag, type SourceItem } from "./sources";
+import { MeasureSheet, type MeasureActions } from "./measure-sheet";
+import {
+  measurementLines,
+  measurementPeek,
+  reviewLabel,
+  type Measurement,
+  type MeasurementDraft,
+} from "@/lib/measurements";
+import { formatInches, formatLength } from "@/lib/units";
 
-export type RigActions = {
+export type RigActions = MeasureActions & {
   setStatus(rigId: string, status: Status): void;
   setGroup(rigId: string, groupId: string | null): void;
   setCriterion(rigId: string, criterionId: string, result: CriterionResult, note: string | null): void;
@@ -43,6 +52,7 @@ export type RigActions = {
   /** null = confirm the detail line as is */
   saveDetail(detail: RigDetail, value: string | null): void;
   removePhoto(rigId: string): void;
+  deleteMeasurement(m: Measurement): void;
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -99,6 +109,10 @@ export function RigCard({
   loan,
   failed,
   actions,
+  measurements,
+  drafts,
+  offline,
+  queued,
 }: {
   rig: Rig;
   flash: boolean;
@@ -115,11 +129,20 @@ export function RigCard({
   loan: LoanTerms;
   failed: Parameters<typeof NotSavedChip>[0]["failed"];
   actions: RigActions;
+  /** Every measurement in the list (the card picks its own). */
+  measurements: Measurement[];
+  /** Your unconfirmed measurement drafts in the list. */
+  drafts: MeasurementDraft[];
+  /** No signal: the card is read-only except Measure and your note. */
+  offline: boolean;
+  /** Added on this phone and not on the server yet. */
+  queued: boolean;
 }) {
   const [criterionOpen, setCriterionOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [sourceFields, setSourceFields] = useState<string[] | null>(null);
   const [detailOpen, setDetailOpen] = useState<string | null>(null);
+  const [measuring, setMeasuring] = useState(false);
 
   const meta = new Map(fieldMeta.filter((m) => m.rig_id === rig.id).map((m) => [m.field, m]));
   const unverified = (...fields: string[]) =>
@@ -135,6 +158,9 @@ export function RigCard({
     source_url: meta.get(f)?.source_url ?? null,
   }));
   const research = researchView(rig, now);
+  const rigMeasurements = measurements.filter((m) => m.rig_id === rig.id);
+  const myDrafts = drafts.filter((d) => d.rig_id === rig.id);
+  const toReview = reviewLabel(myDrafts);
 
   const title = rigTitle(rig);
   const tiktok = tiktokUrl(rig);
@@ -189,7 +215,7 @@ export function RigCard({
           src={rig.photo_url}
           href={httpUrl(rig.photo_source_url)}
           footer={
-            photoUnverified ? (
+            photoUnverified && !offline ? (
               <div className="flex flex-wrap items-center justify-between gap-x-3 text-sm">
                 <span className="flex items-center gap-1 text-muted">
                   <UnverifiedTag /> photo found by the AI
@@ -207,7 +233,11 @@ export function RigCard({
         />
       ) : null}
 
-      {research.kind === "busy" ? (
+      {queued ? (
+        <p className="flex min-h-11 items-center gap-2 text-sm text-muted">
+          Saved on this phone. Research starts when you have signal.
+        </p>
+      ) : research.kind === "busy" ? (
         <div aria-busy="true" className="flex flex-col gap-2">
           <p className="flex min-h-11 items-center gap-2 text-sm text-muted">
             <span className="h-2 w-2 rounded-full bg-accent motion-safe:animate-pulse" aria-hidden="true" />
@@ -226,8 +256,9 @@ export function RigCard({
           <p className="min-w-0 flex-1">Not researched yet.</p>
           <button
             type="button"
+            disabled={offline}
             onClick={() => actions.research(rig.id)}
-            className="inline-flex h-11 shrink-0 items-center rounded-lg border border-line px-3 font-medium text-foreground"
+            className="inline-flex h-11 shrink-0 items-center rounded-lg border border-line px-3 font-medium text-foreground disabled:opacity-60"
           >
             Research this rig
           </button>
@@ -237,8 +268,9 @@ export function RigCard({
           <p className="min-w-0 flex-1">Research failed: {research.error}</p>
           <button
             type="button"
+            disabled={offline}
             onClick={() => actions.research(rig.id)}
-            className="inline-flex h-11 shrink-0 items-center rounded-lg border border-bad px-3 font-semibold"
+            className="inline-flex h-11 shrink-0 items-center rounded-lg border border-bad px-3 font-semibold disabled:opacity-60"
           >
             Retry
           </button>
@@ -376,6 +408,14 @@ export function RigCard({
               </Fold>
             );
           })}
+          <Fold title="Measurements" peek={measurementPeek(rigMeasurements)}>
+            <Measurements
+              rows={rigMeasurements}
+              offline={offline}
+              onDelete={actions.deleteMeasurement}
+              onMeasure={() => setMeasuring(true)}
+            />
+          </Fold>
           <Fold
             title="Notes"
             peek={rigNotes.length ? (myNote ?? rigNotes[0]).body : "Add yours"}
@@ -405,6 +445,7 @@ export function RigCard({
       <div className="flex flex-wrap items-center gap-2">
         <select
           aria-label="Status"
+          disabled={offline}
           value={rig.status}
           onChange={(e) => actions.setStatus(rig.id, e.currentTarget.value as Status)}
           className={selectClass}
@@ -415,6 +456,7 @@ export function RigCard({
         </select>
         <select
           aria-label="Group"
+          disabled={offline}
           value={groupId ?? ""}
           onChange={(e) => actions.setGroup(rig.id, e.currentTarget.value || null)}
           className={`${selectClass} min-w-0 flex-1 basis-32`}
@@ -428,12 +470,29 @@ export function RigCard({
         </select>
         <button
           type="button"
+          disabled={offline}
           onClick={() => setEditing(true)}
-          className="h-11 rounded-lg border border-line px-3 text-base"
+          className="h-11 rounded-lg border border-line px-3 text-base disabled:opacity-60"
         >
           Edit
         </button>
+        <button
+          type="button"
+          onClick={() => setMeasuring(true)}
+          className="h-11 rounded-lg border border-line px-3 text-base"
+        >
+          📏 Measure
+        </button>
       </div>
+      {toReview ? (
+        <button
+          type="button"
+          onClick={() => setMeasuring(true)}
+          className="-mt-1 inline-flex min-h-11 items-center self-start rounded-full bg-accent/15 px-3 text-sm font-medium text-accent"
+        >
+          {toReview} ›
+        </button>
+      ) : null}
 
       {rig.listing_urls.length || tours.length || found.length ? (
         <div className="flex flex-wrap gap-2">
@@ -503,6 +562,15 @@ export function RigCard({
           if (activeDetail) actions.saveDetail(activeDetail, value);
           setDetailOpen(null);
         }}
+      />
+      <MeasureSheet
+        open={measuring}
+        onClose={() => setMeasuring(false)}
+        rigId={rig.id}
+        title={title}
+        drafts={myDrafts}
+        offline={offline}
+        actions={actions}
       />
       <EditSheet
         open={editing}
@@ -664,6 +732,69 @@ function Banner({ src, href, footer }: { src: string; href: string | null; foote
     <div className="flex flex-col">
       {banner}
       {footer}
+    </div>
+  );
+}
+
+/** The Measurements section: each area, tape beside spec ("6′5″ tape · 6′8″ spec"). */
+function Measurements({
+  rows,
+  offline,
+  onDelete,
+  onMeasure,
+}: {
+  rows: Measurement[];
+  offline: boolean;
+  onDelete: (m: Measurement) => void;
+  onMeasure: () => void;
+}) {
+  if (!rows.length) {
+    return (
+      <button type="button" onClick={onMeasure} className="min-h-11 text-sm text-accent">
+        Nothing measured yet. Tap 📏 Measure.
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      {measurementLines(rows).map((group) => (
+        <div key={group.area}>
+          <p className="font-medium">{group.area}</p>
+          <ul className="flex flex-col">
+            {group.lines.map((line) => (
+              <li key={line.key} className="flex min-h-11 items-center gap-2">
+                <span className="w-20 shrink-0 text-muted capitalize">{line.dimension}</span>
+                <span className="min-w-0 flex-1 break-words tabular-nums">
+                  {line.tape ? (
+                    <>
+                      <span className="font-medium">{formatLength(line.tape.value_in)}</span>
+                      <span className="text-muted"> ({formatInches(line.tape.value_in)}) tape</span>
+                    </>
+                  ) : null}
+                  {line.tape && line.spec ? <span className="text-muted"> · </span> : null}
+                  {line.spec ? (
+                    <span className={line.tape ? "text-muted" : ""}>
+                      {formatLength(line.spec.value_in)} spec
+                      {line.spec.origin === "ai" && !line.spec.verified ? <UnverifiedTag /> : null}
+                    </span>
+                  ) : null}
+                  {line.tape?.note ? <span className="block text-xs text-muted">{line.tape.note}</span> : null}
+                </span>
+                {line.tape && !offline ? (
+                  <button
+                    type="button"
+                    onClick={() => onDelete(line.tape!)}
+                    aria-label={`Delete ${group.area} ${line.dimension} measurement`}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl leading-none text-muted"
+                  >
+                    ×
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
     </div>
   );
 }

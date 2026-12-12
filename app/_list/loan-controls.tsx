@@ -25,12 +25,15 @@ export function LoanControls({
   terms,
   isCustom,
   unavailable,
+  offline = false,
   onChange,
   onReset,
 }: {
   terms: LoanTerms;
   isCustom: boolean;
   unavailable: boolean;
+  /** No signal: shown, not changeable. */
+  offline?: boolean;
   onChange(next: LoanTerms): void;
   onReset(): void;
 }) {
@@ -47,7 +50,7 @@ export function LoanControls({
           <select
             value={terms.down}
             onChange={(e) => set({ down: Number(e.currentTarget.value) })}
-            disabled={unavailable}
+            disabled={unavailable || offline}
             className={`${selectClass} w-full disabled:opacity-60`}
           >
             {withCurrent(DOWN_OPTIONS, terms.down).map((d) => (
@@ -64,7 +67,7 @@ export function LoanControls({
           <AprInput
             key={`${terms.apr}|${isCustom}`}
             apr={terms.apr}
-            disabled={unavailable}
+            disabled={unavailable || offline}
             onCommit={(apr) => set({ apr })}
           />
         </Field>
@@ -72,7 +75,7 @@ export function LoanControls({
           <select
             value={terms.termYears}
             onChange={(e) => set({ termYears: Number(e.currentTarget.value) })}
-            disabled={unavailable}
+            disabled={unavailable || offline}
             className={`${selectClass} w-full disabled:opacity-60`}
           >
             {withCurrent(TERM_OPTIONS, terms.termYears).map((t) => (
@@ -86,7 +89,7 @@ export function LoanControls({
           <select
             value={terms.payoffYears}
             onChange={(e) => set({ payoffYears: Number(e.currentTarget.value) })}
-            disabled={unavailable}
+            disabled={unavailable || offline}
             className={`${selectClass} w-full disabled:opacity-60`}
           >
             <option value={0}>None</option>
@@ -104,7 +107,7 @@ export function LoanControls({
           again.
         </p>
       ) : null}
-      {isCustom && !unavailable ? (
+      {isCustom && !unavailable && !offline ? (
         <button type="button" onClick={onReset} className="-my-1 min-h-11 self-start text-sm text-accent">
           Reset to list defaults
         </button>

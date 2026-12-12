@@ -18,6 +18,7 @@ import { afterPair, fetchAll, type Row } from "./fetch-all";
 import { parseLoanTerms, type LoanTerms } from "./loan";
 import type { FreshPrefs } from "./loan-sync";
 import { withStaleRule } from "./research-status";
+import type { Measurement, MeasurementDraft } from "./measurements";
 
 export type ListData = {
   list: { id: string; name: string; context: string };
@@ -29,6 +30,9 @@ export type ListData = {
   details: RigDetail[];
   fieldMeta: FieldMeta[];
   notes: RigNote[];
+  measurements: Measurement[];
+  /** Dictations not yet confirmed (any author; the card shows only yours). */
+  drafts: MeasurementDraft[];
   members: Member[];
   /** lists.default_loan, cleaned up */
   defaultLoan: LoanTerms;
@@ -70,7 +74,7 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       return q.order("id");
     });
 
-  const [list, prefs, rigs, groups, rigGroups, criteria, rigCriteria, details, fieldMeta, notes, members] = await Promise.all([
+  const [list, prefs, rigs, groups, rigGroups, criteria, rigCriteria, details, fieldMeta, notes, members, measurements, drafts] = await Promise.all([
     supabase.from("lists").select("id, name, context, default_loan").eq("id", listId).single(),
     // RLS shows only your own row, so this is at most one.
     supabase.from("user_list_prefs").select("down, apr, term_years, payoff_years, custom, version").eq("list_id", listId).maybeSingle(),
@@ -109,6 +113,21 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       let q = supabase.from("list_members").select("user_id", exact).eq("list_id", listId);
       if (after) q = q.gt("user_id", after.user_id as string);
       return q.order("user_id");
+    }),
+    allById(
+      "rig_measurements",
+      "id, rig_id, area, dimension, value_in, note, source, origin, verified, taken_by, taken_at, created_at, rigs!inner(list_id)",
+      "rigs.list_id",
+      listId,
+    ),
+    fetchAll<Row>("measurement_drafts", (after) => {
+      let q = supabase
+        .from("measurement_drafts")
+        .select("id, rig_id, author_id, raw_text, status, parsed, created_at, rigs!inner(list_id)", exact)
+        .eq("rigs.list_id", listId)
+        .neq("status", "saved");
+      if (after) q = q.gt("id", after.id as string);
+      return q.order("id");
     }),
   ]);
 
@@ -171,6 +190,8 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
     details: (strip(details) as RigDetail[]).sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
     fieldMeta: strip(fieldMeta) as FieldMeta[],
     notes: strip(notes) as RigNote[],
+    measurements: (strip(measurements) as Measurement[]).map((m) => ({ ...m, value_in: Number(m.value_in) })),
+    drafts: strip(drafts) as MeasurementDraft[],
     members: profiles.map((p) => ({ user_id: p.id as string, display_name: (p.display_name as string) || "Member" })),
   };
 }
