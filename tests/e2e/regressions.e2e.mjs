@@ -188,6 +188,44 @@ export default async function regressions(h) {
   check((await page.locator("dialog[open] input[name=price]").inputValue()) === "55555", "reopening the sheet shows the saved values");
   await page.keyboard.press("Escape");
 
+  // Edits share one save key per rig and each sends only what it changed:
+  // a failed edit must not be dropped when a later edit of another field
+  // replaces its save.
+  const editField = async (field, value) => {
+    await card("Tour Owner").getByRole("button", { name: "Edit" }).click();
+    await page.locator(`dialog[open] input[name=${field}]`).fill(value);
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await sleep(1200);
+  };
+  const tourRow = async () => need(await admin.from("rigs").select("price, location").eq("id", tourRig).single(), "rig");
+  release = await intercept("rigs", "PATCH", fail500);
+  await editField("price", "60000");
+  check((await card("Tour Owner").getByRole("button", { name: /Not saved/ }).count()) === 1, "a failed edit shows its chip");
+  await release();
+  await editField("location", "Boise, ID");
+  let row = await tourRow();
+  check(
+    Number(row.price) === 60000 && row.location === "Boise, ID",
+    `a later edit saves the earlier failed one too (price ${row.price}, ${row.location})`,
+  );
+  check((await card("Tour Owner").getByRole("button", { name: /Not saved/ }).count()) === 0, "…and the chip clears");
+  const priceMeta = need(
+    await admin.from("rig_field_meta").select("origin").eq("rig_id", tourRig).eq("field", "price"),
+    "meta",
+  );
+  check(priceMeta[0]?.origin === "user", "the earlier field is marked as ours too");
+
+  // Both fail: one retry saves both.
+  release = await intercept("rigs", "PATCH", fail500);
+  await editField("price", "61000");
+  await editField("location", "Reno, NV");
+  await release();
+  await card("Tour Owner").getByRole("button", { name: /Not saved/ }).click();
+  await sleep(1500);
+  row = await tourRow();
+  check(Number(row.price) === 61000 && row.location === "Reno, NV", "one retry saves both failed edits");
+  check((await notSaved().count()) === 0, "nothing left unsaved");
+
   // A failed insert survives fresh data, and the app-wide banner reports it anywhere.
   release = await intercept("rigs", "POST", fail500);
   await quickAdd("2026 Offline Add 700");

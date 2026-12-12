@@ -13,6 +13,7 @@ import { NotSavedChip, expectRow, sequence, useSaves } from "@/app/_ui/saves";
 import { settle } from "@/lib/save-queue";
 import { busyIds } from "@/lib/save-store";
 import { mergeFresh } from "@/lib/merge-fresh";
+import { createPendingEdits } from "@/lib/pending-edits";
 import { quickAddFields, userFieldMeta, type RigPatch } from "@/lib/rig-edit";
 import { useStoredFlags } from "@/app/_ui/use-stored-flags";
 import { RigCard, type RigActions } from "./rig-card";
@@ -27,6 +28,13 @@ import { acknowledge, localChange, mergeFreshPrefs, type LoanSync } from "@/lib/
  * with the fresh read) puts an unsaved change back on screen beside its chip.
  */
 const loanMemory = new Map<string, LoanSync>();
+
+/**
+ * Rig edits not yet saved, for the life of the tab like the save store: every
+ * edit write sends all of a rig's unsaved fields (see lib/pending-edits.ts),
+ * and a list view built from fresh data lays them back over the server rows.
+ */
+const pendingEdits = createPendingEdits();
 /** The mounted view's setter per user and list, so a write that lands later reaches it. */
 const loanSetters = new Map<string, Dispatch<SetStateAction<LoanSync>>>();
 
@@ -43,7 +51,7 @@ function acknowledgeLoan(memoryKey: string, version: number) {
 export function ListView({ data, me }: { data: ListData; me: string }) {
   const { list, criteria, details, members } = data;
   const groups = useMemo(() => orderGroups(data.groups), [data.groups]);
-  const [rigs, setRigs] = useState(data.rigs);
+  const [rigs, setRigs] = useState(() => pendingEdits.apply(data.rigs));
   const [rigGroups, setRigGroups] = useState(data.rigGroups);
   const [rigCriteria, setRigCriteria] = useState(data.rigCriteria);
   const [notes, setNotes] = useState(data.notes);
@@ -117,6 +125,33 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
   const patchRig = useCallback((rigId: string, patch: Partial<Rig>) => {
     setRigs((prev) => prev.map((r) => (r.id === rigId ? { ...r, ...patch } : r)));
   }, []);
+
+  /**
+   * Edited by us: origin 'user', verified, so research never overwrites it.
+   * One key per rig; the write carries every unsaved field of the rig, so a
+   * later edit replacing an earlier failed one still saves both.
+   */
+  const editRig = useCallback(
+    (rigId: string, patch: RigPatch) => {
+      if (!Object.keys(patch).length) return;
+      patchRig(rigId, patch);
+      const all = pendingEdits.add(rigId, patch);
+      const meta = userFieldMeta(rigId, Object.keys(all));
+      void save(
+        `${rigId}:edit`,
+        async () => {
+          const outcome = await sequence(
+            () => expectRow(db().from("rigs").update(all).eq("id", rigId).select("id")),
+            () => db().from("rig_field_meta").upsert(meta, { onConflict: "rig_id,field" }),
+          );
+          if (!outcome.error) pendingEdits.saved(rigId, all);
+          return outcome;
+        },
+        rigId,
+      );
+    },
+    [patchRig, save],
+  );
 
   // Every write for one rig goes through that rig's queue (the rig id), so an
   // edit made right after quick add waits for the insert; updates and deletes
@@ -199,22 +234,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         );
       },
 
-      updateRig(rigId: string, patch: RigPatch) {
-        const fields = Object.keys(patch);
-        if (!fields.length) return;
-        patchRig(rigId, patch);
-        // Edited by us: origin 'user', verified, so research never overwrites it.
-        const meta = userFieldMeta(rigId, fields);
-        void save(
-          `${rigId}:edit`,
-          () =>
-            sequence(
-              () => expectRow(db().from("rigs").update(patch).eq("id", rigId).select("id")),
-              () => db().from("rig_field_meta").upsert(meta, { onConflict: "rig_id,field" }),
-            ),
-          rigId,
-        );
-      },
+      updateRig: editRig,
 
       async deleteRig(rigId: string) {
         // Not optimistic: it's behind a confirm, and a "deleted" card that
@@ -234,10 +254,11 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         setRigCriteria((prev) => prev.filter((rc) => rc.rig_id !== rigId));
         setNotes((prev) => prev.filter((n) => n.rig_id !== rigId));
         discard(`${rigId}:`);
+        pendingEdits.drop(rigId);
         return null;
       },
     }),
-    [save, enqueue, discard, patchRig, list.id, notes, me],
+    [save, enqueue, discard, patchRig, editRig, list.id, notes, me],
   );
 
   // Every change writes the whole row. Reset (null) writes custom = false, so
@@ -287,21 +308,9 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         if (input.tourUrl === null) {
           say("Already in your list.");
         } else if (dup.tourOn === null) {
-          const tour_urls = [...rig.tour_urls, input.tourUrl];
-          patchRig(rig.id, { tour_urls });
           // A link we typed is ours: research must never replace or drop it.
-          void save(
-            `${rig.id}:tour`,
-            () =>
-              sequence(
-                () => expectRow(db().from("rigs").update({ tour_urls }).eq("id", rig.id).select("id")),
-                () =>
-                  db()
-                    .from("rig_field_meta")
-                    .upsert(userFieldMeta(rig.id, ["tour_urls"]), { onConflict: "rig_id,field" }),
-              ),
-            rig.id,
-          );
+          // Same path as the edit sheet, so the two can't overwrite each other.
+          editRig(rig.id, { tour_urls: [...rig.tour_urls, input.tourUrl] });
           say("Already in your list. Added the tour link to it.");
         } else if (dup.tourOn === rig.id) {
           say("Already in your list, and that tour link is already on it.");
@@ -359,7 +368,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
       );
       reveal(id, "ungrouped");
     },
-    [rigs, list.id, save, patchRig, say, reveal],
+    [rigs, list.id, save, editRig, say, reveal],
   );
 
   return (
