@@ -1,0 +1,92 @@
+import { Suspense } from "react";
+import { redirect } from "next/navigation";
+import { createClient } from "@/lib/supabase/server";
+import { resolveCurrentList } from "@/lib/lists";
+import { afterPair, fetchAll, type Row } from "@/lib/fetch-all";
+import { activeRigsPerGroup } from "@/lib/sections";
+import { contentVersion } from "@/lib/content-version";
+import type { Criterion, Group, Status } from "@/lib/rig-types";
+import { PageColumn } from "@/app/_ui/page-column";
+import { SettingsView, type SettingsData } from "./settings-view";
+
+export default function SettingsPage({ searchParams }: PageProps<"/settings">) {
+  return (
+    <PageColumn>
+      <Suspense fallback={<div aria-busy="true" className="h-64 animate-pulse rounded-xl bg-surface" />}>
+        <Settings searchParams={searchParams} />
+      </Suspense>
+    </PageColumn>
+  );
+}
+
+async function Settings({ searchParams }: { searchParams: PageProps<"/settings">["searchParams"] }) {
+  const supabase = await createClient();
+  const { data: auth } = await supabase.auth.getClaims();
+  if (!auth?.claims?.sub) redirect("/login");
+
+  const { list: requested } = await searchParams;
+
+  let data: SettingsData;
+  try {
+    const { id } = await resolveCurrentList(supabase, typeof requested === "string" ? requested : null);
+    const exact = { count: "exact" } as const;
+    const [list, groups, criteria, rigGroups, rigCriteria] = await Promise.all([
+      supabase.from("lists").select("id, name, context").eq("id", id).single(),
+      fetchAll<Row>("groups", (after) => {
+        let q = supabase.from("groups").select("id, list_id, name, position, created_at", exact).eq("list_id", id);
+        if (after) q = q.gt("id", after.id as string);
+        return q.order("id");
+      }),
+      fetchAll<Row>("list_criteria", (after) => {
+        let q = supabase
+          .from("list_criteria")
+          .select("id, list_id, name, description, kind, position, created_at", exact)
+          .eq("list_id", id);
+        if (after) q = q.gt("id", after.id as string);
+        return q.order("id");
+      }),
+      // Only for the counts in the delete confirms, but paged anyway so they're
+      // right on a big list. Each filing comes with its rig's status: Pass/Sold
+      // rigs stay in "Passed & sold", so they don't count as moving.
+      fetchAll<Row>("rig_groups", (after) => {
+        let q = supabase.from("rig_groups").select("group_id, rig_id, rigs!inner(status)", exact).eq("list_id", id);
+        if (after) q = q.gt("rig_id", after.rig_id as string);
+        return q.order("rig_id");
+      }),
+      fetchAll<Row>("rig_criteria", (after) => {
+        let q = supabase
+          .from("rig_criteria")
+          .select("criterion_id, rig_id, list_criteria!inner(list_id)", exact)
+          .eq("list_criteria.list_id", id);
+        if (after) q = q.or(afterPair("rig_id", "criterion_id", after));
+        return q.order("rig_id").order("criterion_id");
+      }),
+    ]);
+    if (list.error || !list.data) throw new Error(list.error?.message ?? "list not found");
+    const count = (ids: string[]) => {
+      const out: Record<string, number> = {};
+      for (const k of ids) out[k] = (out[k] ?? 0) + 1;
+      return out;
+    };
+    data = {
+      list: list.data,
+      groups: groups as Group[],
+      criteria: criteria as Criterion[],
+      rigsPerGroup: activeRigsPerGroup(
+        rigGroups.map((r) => ({ group_id: r.group_id as string, status: (r.rigs as { status: Status }).status })),
+      ),
+      answersPerCriterion: count(rigCriteria.map((r) => r.criterion_id as string)),
+    };
+  } catch (err) {
+    console.error("Settings: couldn't load the list:", err);
+    return (
+      <p role="alert" className="text-bad">
+        Couldn&apos;t load the list settings. Pull to refresh or try again.
+      </p>
+    );
+  }
+
+  // The form fills its inputs once, so new data (e.g. the partner renamed a
+  // group, or this route came back from Next's cache) remounts it.
+  return <SettingsView key={`${data.list.id}:${contentVersion(data)}`} data={data} />;
+}

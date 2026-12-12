@@ -1,77 +1,55 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { resolveCurrentList, type CurrentList } from "@/lib/lists";
-import { signOut } from "@/app/auth/actions";
+import { resolveCurrentList } from "@/lib/lists";
+import { loadListData, type ListData } from "@/lib/list-data";
+import { ListView } from "@/app/_list/list-view";
+import { PageColumn } from "@/app/_ui/page-column";
 
-// Slice 2 placeholder: proves sign-in and the first-list bootstrap.
-// The real list screen arrives in slice 3.
 export default function Home({ searchParams }: PageProps<"/">) {
   return (
-    <main
-      className="mx-auto flex min-h-dvh w-full max-w-xl flex-col gap-4 px-5"
-      style={{
-        paddingTop: "max(1.5rem, env(safe-area-inset-top))",
-        paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))",
-      }}
-    >
-      <h1 className="text-3xl font-semibold tracking-tight">Rig List</h1>
-      <Suspense fallback={<p className="text-muted">Loading your list…</p>}>
+    <PageColumn>
+      <Suspense fallback={<ListSkeleton />}>
         <CurrentListView searchParams={searchParams} />
       </Suspense>
-    </main>
+    </PageColumn>
   );
 }
 
 async function CurrentListView({ searchParams }: { searchParams: PageProps<"/">["searchParams"] }) {
   const supabase = await createClient();
   const { data: auth } = await supabase.auth.getClaims();
-  const claims = auth?.claims;
-  if (!claims?.sub) redirect("/login");
+  const userId = auth?.claims?.sub;
+  if (!userId) redirect("/login");
 
   const { list: requested } = await searchParams;
 
-  let list: CurrentList;
-  let members: number;
+  let data: ListData;
   try {
     // A requested ?list= (e.g. just joined from an invite) wins; otherwise
     // your first list, creating "Our rigs" the first time.
-    list = await resolveCurrentList(supabase, typeof requested === "string" ? requested : null);
-    const { count, error } = await supabase
-      .from("list_members")
-      .select("*", { count: "exact", head: true })
-      .eq("list_id", list.id);
-    if (error || count === null) throw new Error(error?.message ?? "no member count");
-    members = count;
+    const list = await resolveCurrentList(supabase, typeof requested === "string" ? requested : null);
+    data = await loadListData(supabase, list.id);
   } catch (err) {
     console.error("Home: couldn't load the current list:", err);
     return (
-      <p role="alert" className="text-red-600 dark:text-red-400">
+      <p role="alert" className="text-bad">
         Couldn&apos;t load your list. Pull to refresh or try again.
       </p>
     );
   }
 
+  return <ListView key={data.list.id} data={data} me={userId} />;
+}
+
+function ListSkeleton() {
   return (
-    <>
-      <p className="text-muted">
-        Signed in as <span className="text-foreground">{String(claims.email ?? "")}</span>
-      </p>
-      <p>
-        List: <span className="font-medium">{list.name}</span>
-        <span className="text-muted">
-          {" "}
-          · {members} member{members === 1 ? "" : "s"}
-        </span>
-      </p>
-      <form action={signOut}>
-        <button
-          type="submit"
-          className="h-11 rounded-xl border border-black/15 px-4 text-base dark:border-white/20"
-        >
-          Sign out
-        </button>
-      </form>
-    </>
+    <div aria-busy="true" aria-label="Loading your list" className="flex flex-col gap-4">
+      <div className="h-9 w-40 animate-pulse rounded-lg bg-line" />
+      <div className="h-10 animate-pulse rounded-xl bg-line" />
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="h-48 animate-pulse rounded-xl bg-surface" />
+      ))}
+    </div>
   );
 }

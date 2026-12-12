@@ -1,0 +1,111 @@
+// Reads with whatever client it's given (the signed-in user's, so RLS applies).
+// No secrets here, which also lets the DB tests run it as different users.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  RIG_COLUMNS,
+  type Criterion,
+  type Group,
+  type Member,
+  type Rig,
+  type RigCriterion,
+  type RigDetail,
+  type RigGroupMap,
+  type RigNote,
+} from "./rig-types";
+import { orderGroups } from "./sections";
+import { afterPair, fetchAll, type Row } from "./fetch-all";
+
+export type ListData = {
+  list: { id: string; name: string; context: string };
+  rigs: Rig[];
+  groups: Group[];
+  rigGroups: RigGroupMap;
+  criteria: Criterion[];
+  rigCriteria: RigCriterion[];
+  details: RigDetail[];
+  notes: RigNote[];
+  members: Member[];
+};
+
+function must<T>(label: string, res: { data: T | null; error: { message: string } | null }): T {
+  if (res.error || res.data === null) throw new Error(`${label}: ${res.error?.message ?? "no data"}`);
+  return res.data;
+}
+
+/**
+ * Everything the list screen shows, read as the signed-in user (RLS decides).
+ * Per-rig tables are filtered through an inner join on rigs.list_id, so a
+ * member of several lists only gets this list's rows. Every multi-row read
+ * pages past PostgREST's row cap (fetchAll), so a big list is never cut short.
+ */
+export async function loadListData(supabase: SupabaseClient, listId: string): Promise<ListData> {
+  const exact = { count: "exact" } as const;
+
+  /** Every row of `table` matching `col = val`, paged by its unique `id`. */
+  const allById = (table: string, columns: string, col: string, val: string) =>
+    fetchAll<Row>(table, (after) => {
+      let q = supabase.from(table).select(columns, exact).eq(col, val);
+      if (after) q = q.gt("id", after.id as string);
+      return q.order("id");
+    });
+
+  const [list, rigs, groups, rigGroups, criteria, rigCriteria, details, notes, members] = await Promise.all([
+    supabase.from("lists").select("id, name, context").eq("id", listId).single(),
+    allById("rigs", RIG_COLUMNS, "list_id", listId),
+    allById("groups", "id, list_id, name, position, created_at", "list_id", listId),
+    fetchAll<Row>("rig_groups", (after) => {
+      let q = supabase.from("rig_groups").select("rig_id, group_id", exact).eq("list_id", listId);
+      if (after) q = q.gt("rig_id", after.rig_id as string); // one group per rig: rig_id is unique
+      return q.order("rig_id");
+    }),
+    allById("list_criteria", "id, list_id, name, description, kind, position, created_at", "list_id", listId),
+    fetchAll<Row>("rig_criteria", (after) => {
+      let q = supabase
+        .from("rig_criteria")
+        .select("rig_id, criterion_id, result, note, rigs!inner(list_id)", exact)
+        .eq("rigs.list_id", listId);
+      if (after) q = q.or(afterPair("rig_id", "criterion_id", after));
+      return q.order("rig_id").order("criterion_id");
+    }),
+    allById("rig_details", "id, rig_id, section, label, value, position, rigs!inner(list_id)", "rigs.list_id", listId),
+    allById("rig_notes", "id, rig_id, author_id, body, updated_at, rigs!inner(list_id)", "rigs.list_id", listId),
+    fetchAll<Row>("list_members", (after) => {
+      let q = supabase.from("list_members").select("user_id", exact).eq("list_id", listId);
+      if (after) q = q.gt("user_id", after.user_id as string);
+      return q.order("user_id");
+    }),
+  ]);
+
+  const memberIds = members.map((m) => m.user_id as string);
+  const profiles = memberIds.length
+    ? must("profiles", await supabase.from("profiles").select("id, display_name").in("id", memberIds))
+    : [];
+
+  // Drop the embedded rigs(list_id) that only served as a filter.
+  const strip = <T extends { rigs?: unknown }>(rows: T[]) =>
+    rows.map((row) => {
+      const rest = { ...row };
+      delete rest.rigs;
+      return rest;
+    });
+
+  return {
+    list: must("list", list) as ListData["list"],
+    rigs: (rigs as unknown as Rig[]).map((r) => ({
+      ...r,
+      // numeric columns can arrive as strings
+      price: r.price === null ? null : Number(r.price),
+      length_ft: r.length_ft === null ? null : Number(r.length_ft),
+      dry_weight_lb: r.dry_weight_lb === null ? null : Number(r.dry_weight_lb),
+      gvwr_lb: r.gvwr_lb === null ? null : Number(r.gvwr_lb),
+      pin_weight_lb: r.pin_weight_lb === null ? null : Number(r.pin_weight_lb),
+    })),
+    groups: orderGroups(groups as Group[]),
+    rigGroups: Object.fromEntries(rigGroups.map((rg) => [rg.rig_id as string, rg.group_id as string])),
+    criteria: orderGroups(criteria as Criterion[]), // by position (paged by id)
+    rigCriteria: strip(rigCriteria) as RigCriterion[],
+    details: (strip(details) as RigDetail[]).sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
+    notes: strip(notes) as RigNote[],
+    members: profiles.map((p) => ({ user_id: p.id as string, display_name: (p.display_name as string) || "Member" })),
+  };
+}

@@ -3,14 +3,32 @@
 :root {
   --background: #ffffff;
   --foreground: #171717;
-  --muted: #6b7280;
+  --muted: #5b6b78;
+  --surface: #ffffff;
+  --sunken: #f1f4f6;
+  --line: #d4dde4;
+  --accent: #1e6e8a;
+  --accent-ink: #ffffff;
+  --good: #2e7d4f;
+  --warn: #a86a12;
+  --bad: #b03a3a;
+  --fav: #c2410c;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     --background: #0a0a0a;
     --foreground: #ededed;
-    --muted: #9ca3af;
+    --muted: #93a4b1;
+    --surface: #172229;
+    --sunken: #0e161c;
+    --line: #28394a;
+    --accent: #5fb3cf;
+    --accent-ink: #0e161c;
+    --good: #5bbd82;
+    --warn: #e0a33c;
+    --bad: #e06a6a;
+    --fav: #f0874f;
   }
 }
 
@@ -18,6 +36,17 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-fav: var(--fav);
+  --color-tour: #ff1493;
+  --color-found: #32cd32;
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
@@ -29,7 +58,7 @@ html {
 }
 
 body {
-  background: var(--background);
+  background: var(--sunken);
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: 16px;
@@ -52,5 +81,44 @@ textarea {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* <details> without the default triangle; our summaries draw their own chevron. */
+summary {
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Bottom sheets (native <dialog>). */
+dialog.sheet {
+  margin: auto 0 0;
+  max-width: 100%;
+  width: 100%;
+  max-height: 92dvh;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+dialog.sheet::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+@media (min-width: 640px) {
+  dialog.sheet {
+    margin: auto;
+    max-width: 32rem;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog.sheet[open] > div {
+    animation: sheet-up 0.18s ease-out;
+  }
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(32px);
   }
 }

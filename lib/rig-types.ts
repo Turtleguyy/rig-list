@@ -1,0 +1,89 @@
+// Row shapes the list screens use. Hand-written to match the migrations
+// (no generated types yet); only the columns the UI reads.
+
+export const STATUSES = ["New", "Contacted", "Seen", "Favorite", "Pass", "Sold"] as const;
+export type Status = (typeof STATUSES)[number];
+
+export const TRUCK_CLASSES = ["half", "3/4", "1-ton", "1-ton dually"] as const;
+export type TruckClass = (typeof TRUCK_CLASSES)[number];
+
+export const TONES = ["win", "maybe", "no"] as const;
+export type Tone = (typeof TONES)[number];
+
+export const RESULTS = ["yes", "partial", "no", "unknown"] as const;
+export type CriterionResult = (typeof RESULTS)[number];
+
+export type ResearchStatus = "pending" | "running" | "done" | "failed";
+
+export type Rig = {
+  id: string;
+  list_id: string;
+  name_raw: string;
+  year: number | null;
+  make: string | null;
+  model: string | null;
+  type: string | null;
+  price: number | null;
+  location: string | null;
+  seller: string | null;
+  listing_urls: string[];
+  tour_urls: string[];
+  found_tour_urls: string[];
+  length_ft: number | null;
+  dry_weight_lb: number | null;
+  gvwr_lb: number | null;
+  pin_weight_lb: number | null;
+  sleeps: number | null;
+  truck_class: TruckClass | null;
+  master: string | null;
+  verdict: string | null;
+  tone: Tone | null;
+  status: Status;
+  research_status: ResearchStatus;
+  research_error: string | null;
+  created_at: string;
+};
+
+export type Group = { id: string; list_id: string; name: string; position: number; created_at: string };
+
+export type Criterion = {
+  id: string;
+  list_id: string;
+  name: string;
+  description: string;
+  kind: "must" | "nice";
+  position: number;
+  created_at: string;
+};
+
+export type RigCriterion = {
+  rig_id: string;
+  criterion_id: string;
+  result: CriterionResult;
+  note: string | null;
+};
+
+export type RigDetail = {
+  id: string;
+  rig_id: string;
+  section: string;
+  label: string;
+  value: string;
+  position: number;
+};
+
+export type RigNote = {
+  id: string;
+  rig_id: string;
+  author_id: string | null;
+  body: string;
+  updated_at: string;
+};
+
+export type Member = { user_id: string; display_name: string };
+
+/** rig id → group id */
+export type RigGroupMap = Record<string, string>;
+
+export const RIG_COLUMNS =
+  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, master, verdict, tone, status, research_status, research_error, created_at";

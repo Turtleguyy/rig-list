@@ -1,6 +1,7 @@
 import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { io } from "next/cache";
 import { requireSupabaseEnv } from "@/lib/env";
 
 // Supabase client for Server Components, Server Actions and Route Handlers.
@@ -9,6 +10,11 @@ import { requireSupabaseEnv } from "@/lib/env";
 export async function createClient() {
   const { url, publishableKey } = requireSupabaseEnv();
   const cookieStore = await cookies();
+  // With partial prefetching, cookies() can resolve during a runtime
+  // prerender, and the auth client reads the clock as soon as it starts
+  // (Date.now() is an error there). io() keeps everything after it out of
+  // prerenders; on a real request it resolves immediately.
+  await io();
 
   return createServerClient(url, publishableKey, {
     cookies: {

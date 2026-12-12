@@ -1,0 +1,400 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { db } from "@/lib/supabase/client";
+import type { ListData } from "@/lib/list-data";
+import type { CriterionResult, Rig, RigCriterion, RigNote, Status } from "@/lib/rig-types";
+import { buildSections, orderGroups, summarize } from "@/lib/sections";
+import { extractYear, findDuplicate, rigTitle } from "@/lib/rig-name";
+import { formatShortMoney } from "@/lib/format";
+import { newId } from "@/lib/uuid";
+import { expectRow, sequence, useSaves } from "@/app/_ui/saves";
+import { settle } from "@/lib/save-queue";
+import { busyIds } from "@/lib/save-store";
+import { mergeFresh } from "@/lib/merge-fresh";
+import { quickAddFields, userFieldMeta, type RigPatch } from "@/lib/rig-edit";
+import { useStoredFlags } from "@/app/_ui/use-stored-flags";
+import { RigCard, type RigActions } from "./rig-card";
+import { QuickAdd, type QuickAddInput } from "./quick-add";
+
+export function ListView({ data, me }: { data: ListData; me: string }) {
+  const { list, criteria, details, members } = data;
+  const groups = useMemo(() => orderGroups(data.groups), [data.groups]);
+  const [rigs, setRigs] = useState(data.rigs);
+  const [rigGroups, setRigGroups] = useState(data.rigGroups);
+  const [rigCriteria, setRigCriteria] = useState(data.rigCriteria);
+  const [notes, setNotes] = useState(data.notes);
+  const { failed, snapshot, save, enqueue, discard } = useSaves();
+  // Fresh server data (e.g. coming back to a route Next kept alive) is merged
+  // in, so the partner's changes show, but rigs with a pending or failed save
+  // keep their local copy and chip. (A different list remounts instead:
+  // page.tsx keys on the list id.)
+  const [loaded, setLoaded] = useState(data);
+  if (loaded !== data) {
+    setLoaded(data);
+    const merged = mergeFresh({ rigs, rigGroups, rigCriteria, notes }, data, busyIds(snapshot));
+    setRigs(merged.rigs);
+    setRigGroups(merged.rigGroups);
+    setRigCriteria(merged.rigCriteria);
+    setNotes(merged.notes);
+  }
+  const { flags: open, setFlag: setOpen } = useStoredFlags(`rig-list:sections:${list.id}`);
+  const [toast, setToast] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const sections = useMemo(() => buildSections(rigs, groups, rigGroups), [rigs, groups, rigGroups]);
+  const summary = useMemo(() => summarize(rigs, groups, rigGroups), [rigs, groups, rigGroups]);
+  const isOpen = useCallback((key: string) => open[key] ?? key !== "closed", [open]);
+
+  const say = useCallback((message: string) => {
+    setToast(message);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 4500);
+  }, []);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  /** Opens the rig's section, scrolls to its card and highlights it briefly. */
+  const reveal = useCallback(
+    (rigId: string, sectionKey?: string) => {
+      // A rig added this instant isn't in `sections` yet: the caller says where it goes.
+      const key = sectionKey ?? sections.find((s) => s.rigs.some((r) => r.id === rigId))?.key;
+      if (key && !isOpen(key)) setOpen(key, true);
+      setFlash(rigId);
+      setTimeout(() => setFlash((f) => (f === rigId ? null : f)), 2000);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          document.getElementById(`rig-${rigId}`)?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        ),
+      );
+    },
+    [sections, isOpen, setOpen],
+  );
+
+  const patchRig = useCallback((rigId: string, patch: Partial<Rig>) => {
+    setRigs((prev) => prev.map((r) => (r.id === rigId ? { ...r, ...patch } : r)));
+  }, []);
+
+  // Every write for one rig goes through that rig's queue (the rig id), so an
+  // edit made right after quick add waits for the insert; updates and deletes
+  // of the rig row must match it (expectRow), so nothing vanishes silently.
+  const actions: RigActions = useMemo(
+    () => ({
+      setStatus(rigId: string, status: Status) {
+        patchRig(rigId, { status });
+        void save(
+          `${rigId}:status`,
+          () => expectRow(db().from("rigs").update({ status }).eq("id", rigId).select("id")),
+          rigId,
+        );
+      },
+
+      setGroup(rigId: string, groupId: string | null) {
+        setRigGroups((prev) => {
+          const next = { ...prev };
+          if (groupId) next[rigId] = groupId;
+          else delete next[rigId];
+          return next;
+        });
+        void save(
+          `${rigId}:group`,
+          () =>
+            groupId
+              ? db()
+                  .from("rig_groups")
+                  .upsert({ rig_id: rigId, group_id: groupId, list_id: list.id }, { onConflict: "rig_id" })
+              : db().from("rig_groups").delete().eq("rig_id", rigId),
+          rigId,
+        );
+      },
+
+      setCriterion(rigId: string, criterionId: string, result: CriterionResult, note: string | null) {
+        const row: RigCriterion = { rig_id: rigId, criterion_id: criterionId, result, note };
+        setRigCriteria((prev) => [
+          ...prev.filter((rc) => !(rc.rig_id === rigId && rc.criterion_id === criterionId)),
+          row,
+        ]);
+        // Ours now: confirmed, and research must never overwrite it.
+        void save(
+          `${rigId}:criterion:${criterionId}`,
+          () =>
+            db()
+              .from("rig_criteria")
+              .upsert({ ...row, origin: "user", verified: true, source_url: null }, { onConflict: "rig_id,criterion_id" }),
+          rigId,
+        );
+      },
+
+      saveNote(rigId: string, body: string) {
+        const existing = notes.find((n) => n.rig_id === rigId && n.author_id === me);
+        const trimmed = body.trim();
+        if ((existing?.body ?? "") === trimmed) return;
+        if (!trimmed) {
+          setNotes((prev) => prev.filter((n) => n !== existing));
+          void save(
+            `${rigId}:note`,
+            () => db().from("rig_notes").delete().eq("rig_id", rigId).eq("author_id", me),
+            rigId,
+          );
+          return;
+        }
+        const note: RigNote = {
+          id: existing?.id ?? newId(),
+          rig_id: rigId,
+          author_id: me,
+          body: trimmed,
+          updated_at: new Date().toISOString(),
+        };
+        setNotes((prev) => [...prev.filter((n) => n !== existing), note]);
+        void save(
+          `${rigId}:note`,
+          () =>
+            db()
+              .from("rig_notes")
+              .upsert({ rig_id: rigId, author_id: me, body: trimmed }, { onConflict: "rig_id,author_id" }),
+          rigId,
+        );
+      },
+
+      updateRig(rigId: string, patch: RigPatch) {
+        const fields = Object.keys(patch);
+        if (!fields.length) return;
+        patchRig(rigId, patch);
+        // Edited by us: origin 'user', verified, so research never overwrites it.
+        const meta = userFieldMeta(rigId, fields);
+        void save(
+          `${rigId}:edit`,
+          () =>
+            sequence(
+              () => expectRow(db().from("rigs").update(patch).eq("id", rigId).select("id")),
+              () => db().from("rig_field_meta").upsert(meta, { onConflict: "rig_id,field" }),
+            ),
+          rigId,
+        );
+      },
+
+      async deleteRig(rigId: string) {
+        // Not optimistic: it's behind a confirm, and a "deleted" card that
+        // comes back would be worse than a short wait. Queued behind the rig's
+        // pending writes, so it can't run before the insert lands.
+        const { error } = await enqueue(rigId, () =>
+          // No row to delete (its insert never landed) is fine: it's gone either way.
+          settle(() => db().from("rigs").delete().eq("id", rigId)),
+        );
+        if (error) return error.message;
+        setRigs((prev) => prev.filter((r) => r.id !== rigId));
+        setRigGroups((prev) => {
+          const next = { ...prev };
+          delete next[rigId];
+          return next;
+        });
+        setRigCriteria((prev) => prev.filter((rc) => rc.rig_id !== rigId));
+        setNotes((prev) => prev.filter((n) => n.rig_id !== rigId));
+        discard(`${rigId}:`);
+        return null;
+      },
+    }),
+    [save, enqueue, discard, patchRig, list.id, notes, me],
+  );
+
+  const addRig = useCallback(
+    (input: QuickAddInput) => {
+      const dup = findDuplicate(rigs, input.name, input.tourUrl);
+      if (dup.kind === "same-tour") {
+        say("That tour link is already on this rig.");
+        reveal(dup.rigId);
+        return;
+      }
+      if (dup.kind === "same-name") {
+        const rig = rigs.find((r) => r.id === dup.rigId)!;
+        if (input.tourUrl === null) {
+          say("Already in your list.");
+        } else if (dup.tourOn === null) {
+          const tour_urls = [...rig.tour_urls, input.tourUrl];
+          patchRig(rig.id, { tour_urls });
+          // A link we typed is ours: research must never replace or drop it.
+          void save(
+            `${rig.id}:tour`,
+            () =>
+              sequence(
+                () => expectRow(db().from("rigs").update({ tour_urls }).eq("id", rig.id).select("id")),
+                () =>
+                  db()
+                    .from("rig_field_meta")
+                    .upsert(userFieldMeta(rig.id, ["tour_urls"]), { onConflict: "rig_id,field" }),
+              ),
+            rig.id,
+          );
+          say("Already in your list. Added the tour link to it.");
+        } else if (dup.tourOn === rig.id) {
+          say("Already in your list, and that tour link is already on it.");
+        } else {
+          const other = rigs.find((r) => r.id === dup.tourOn);
+          say(`Already in your list. That tour link is on “${other ? rigTitle(other) : "another rig"}”, so it wasn't added.`);
+        }
+        reveal(rig.id);
+        return;
+      }
+
+      const id = newId();
+      const row = {
+        id,
+        list_id: list.id,
+        name_raw: input.name,
+        year: extractYear(input.name),
+        price: input.price,
+        tour_urls: input.tourUrl ? [input.tourUrl] : [],
+        research_status: "pending" as const,
+      };
+      const rig: Rig = {
+        make: null,
+        model: null,
+        type: null,
+        location: null,
+        seller: null,
+        listing_urls: [],
+        found_tour_urls: [],
+        length_ft: null,
+        dry_weight_lb: null,
+        gvwr_lb: null,
+        pin_weight_lb: null,
+        sleeps: null,
+        truck_class: null,
+        master: null,
+        verdict: null,
+        tone: null,
+        status: "New",
+        research_error: null,
+        created_at: new Date().toISOString(),
+        ...row,
+      };
+      setRigs((prev) => [...prev, rig]);
+      // What we typed is ours; research fills the rest later.
+      const meta = userFieldMeta(id, quickAddFields(input));
+      void save(
+        `${id}:insert`,
+        () =>
+          sequence(
+            () => db().from("rigs").upsert(row, { onConflict: "id", ignoreDuplicates: true }),
+            () => db().from("rig_field_meta").upsert(meta, { onConflict: "rig_id,field" }),
+          ),
+        id,
+      );
+      reveal(id, "ungrouped");
+    },
+    [rigs, list.id, save, patchRig, say, reveal],
+  );
+
+  return (
+    <>
+      <header className="flex items-start justify-between gap-3">
+        <h1 className="pt-1.5 text-2xl font-semibold tracking-tight">{list.name}</h1>
+        <Link
+          href={`/settings?list=${encodeURIComponent(list.id)}`}
+          className="flex h-11 shrink-0 items-center rounded-xl border border-line bg-surface px-3 text-base"
+        >
+          Settings
+        </Link>
+      </header>
+
+      <ul
+        aria-label="Summary"
+        className="flex flex-wrap gap-x-4 gap-y-1 rounded-xl border border-line bg-surface px-3 py-2 text-sm"
+      >
+        <Stat label="rigs" value={summary.total} />
+        <Stat label="active" value={summary.active} />
+        {summary.lowestActivePrice !== null ? (
+          <Stat label="lowest" value={formatShortMoney(summary.lowestActivePrice)} />
+        ) : null}
+        {summary.perGroup.map((g) => (
+          <Stat key={g.groupId} label={g.name} value={g.count} />
+        ))}
+        <Stat label="favorites" value={summary.favorites} />
+      </ul>
+
+      {criteria.length === 0 ? (
+        <Link
+          href={`/settings?list=${encodeURIComponent(list.id)}#matters`}
+          className="block rounded-xl border border-dashed border-accent bg-surface p-4 text-base"
+        >
+          <span className="font-medium">Tell the AI what matters to you:</span>{" "}
+          <span className="text-muted">who&apos;s living in it, must-haves, deal-breakers.</span>{" "}
+          <span className="text-accent">Set it up →</span>
+        </Link>
+      ) : null}
+
+      {sections.map((section) => {
+        const expanded = isOpen(section.key);
+        if (section.kind === "closed" && section.rigs.length === 0) return null;
+        if (section.kind === "ungrouped" && section.rigs.length === 0 && groups.length > 0) return null;
+        return (
+          <section key={section.key} aria-labelledby={`h-${section.key}`} className="flex flex-col gap-3">
+            <h2 id={`h-${section.key}`} className="text-base">
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setOpen(section.key, !expanded)}
+                className="flex min-h-11 w-full items-center gap-2 text-left font-semibold"
+              >
+                <span aria-hidden="true" className={`text-muted transition-transform ${expanded ? "rotate-90" : ""}`}>
+                  ›
+                </span>
+                <span className="min-w-0 flex-1">{section.title}</span>
+                <span className="text-sm font-normal text-muted">{section.rigs.length}</span>
+              </button>
+            </h2>
+            {expanded ? (
+              section.rigs.length ? (
+                section.rigs.map((rig) => (
+                  <RigCard
+                    key={rig.id}
+                    rig={rig}
+                    flash={flash === rig.id}
+                    groups={groups}
+                    groupId={rigGroups[rig.id] ?? null}
+                    criteria={criteria}
+                    rigCriteria={rigCriteria}
+                    details={details}
+                    notes={notes}
+                    members={members}
+                    me={me}
+                    failed={failed}
+                    actions={actions}
+                  />
+                ))
+              ) : (
+                <p className="px-1 text-sm text-muted">
+                  {section.kind === "group"
+                    ? "Nothing here yet. File a rig here with the group menu on its card."
+                    : "No rigs yet. Tap + to add one."}
+                </p>
+              )
+            ) : null}
+          </section>
+        );
+      })}
+
+      {toast ? (
+        <p
+          role="status"
+          className="fixed inset-x-4 z-20 mx-auto max-w-md rounded-xl bg-foreground px-4 py-3 text-base text-background shadow-lg"
+          style={{ bottom: "calc(max(1rem, env(safe-area-inset-bottom)) + 4.5rem)" }}
+        >
+          {toast}
+        </p>
+      ) : null}
+
+      <QuickAdd onAdd={addRig} />
+    </>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string | number }) {
+  return (
+    <li className="flex items-baseline gap-1">
+      <span className="font-semibold tabular-nums">{value}</span>
+      <span className="text-muted">{label}</span>
+    </li>
+  );
+}
