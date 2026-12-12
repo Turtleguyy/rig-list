@@ -76,6 +76,17 @@ export function cleanUrl(raw: string): string | null {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
 }
 
+/** The URL if it's an http(s) link, else null: stored text is only ever linked to as a web page. */
+export function httpUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 type Dupable = Named & { id: string; tour_urls: string[]; found_tour_urls: string[] };
 
 export type DuplicateCheck =

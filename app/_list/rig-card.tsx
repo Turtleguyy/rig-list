@@ -14,7 +14,7 @@ import {
   type RigNote,
   type Status,
 } from "@/lib/rig-types";
-import { rigTitle, splitVerdict, tiktokUrl } from "@/lib/rig-name";
+import { httpUrl, rigTitle, splitVerdict, tiktokUrl } from "@/lib/rig-name";
 import { CARGO_LB, TRUCK_LABELS, formatMoney, formatNumber } from "@/lib/format";
 import { NotSavedChip } from "@/app/_ui/saves";
 import { selectClass } from "@/app/_ui/sheet";
@@ -121,7 +121,9 @@ export function RigCard({
         flash ? "ring-2 ring-accent" : ""
       }`}
     >
-      {rig.photo_url ? <Banner key={rig.photo_url} src={rig.photo_url} href={rig.photo_source_url} /> : null}
+      {rig.photo_path && rig.photo_url ? (
+        <Banner key={rig.photo_path} src={rig.photo_url} href={httpUrl(rig.photo_source_url)} />
+      ) : null}
 
       {rig.research_status === "pending" || rig.research_status === "running" ? (
         <p className="flex items-center gap-2 text-sm text-muted">
@@ -410,22 +412,28 @@ function Fold({ title, peek, children }: { title: string; peek: string; children
  * The rig's photo, ~180px tall and cropped to fill. Lazy-loaded with a
  * skeleton; if it fails to load it disappears without leaving a gap. Tapping
  * opens the page it came from. Signed (private) URLs skip Next's optimizer.
+ *
+ * Every list load signs a new URL for the same photo, so the banner keeps the
+ * URL it first got (it's keyed on the photo's path): a refresh doesn't blink
+ * back to the skeleton or download the photo again. If that URL has expired
+ * by the time it loads, it retries once with the newest one.
  */
 function Banner({ src, href }: { src: string; href: string | null }) {
+  const [shown, setShown] = useState(src);
   const [state, setState] = useState<"loading" | "ok" | "gone">("loading");
   if (state === "gone") return null;
   const img = (
     <>
       {state === "loading" ? <span className="absolute inset-0 bg-line motion-safe:animate-pulse" aria-hidden="true" /> : null}
       <Image
-        src={src}
+        src={shown}
         alt=""
         fill
         unoptimized
         sizes="(min-width: 768px) 640px, 100vw"
         className="object-cover"
         onLoad={() => setState("ok")}
-        onError={() => setState("gone")}
+        onError={() => (shown !== src ? setShown(src) : setState("gone"))}
       />
     </>
   );

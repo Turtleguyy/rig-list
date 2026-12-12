@@ -8,6 +8,7 @@ import {
   rigTitle,
   splitVerdict,
   tiktokUrl,
+  httpUrl,
 } from "@/lib/rig-name";
 
 const blank = { year: null, make: null, model: null, tour_urls: [], found_tour_urls: [] };
@@ -44,6 +45,21 @@ describe("rigTitle", () => {
     expect(rigTitle({ name_raw: "  2025 Testline Ridge 395DS ", year: 2025, make: null, model: null })).toBe(
       "2025 Testline Ridge 395DS",
     );
+  });
+});
+
+describe("httpUrl", () => {
+  it.each([
+    ["https://maker.example/rig?x=1", "https://maker.example/rig?x=1"],
+    [" http://dealer.example/a ", "http://dealer.example/a"],
+    ["javascript:alert(1)", null],
+    ["data:text/html,hi", null],
+    ["ftp://files.example/x", null],
+    ["maker.example/rig", null],
+    ["", null],
+    [null, null],
+  ])("%s → %s", (input, want) => {
+    expect(httpUrl(input)).toBe(want);
   });
 });
 
