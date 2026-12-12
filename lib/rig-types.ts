@@ -35,6 +35,10 @@ export type Rig = {
   pin_weight_lb: number | null;
   sleeps: number | null;
   truck_class: TruckClass | null;
+  photo_path: string | null;
+  photo_source_url: string | null;
+  /** A short-lived signed URL for photo_path (set by loadListData, not a column). */
+  photo_url: string | null;
   master: string | null;
   verdict: string | null;
   tone: Tone | null;
@@ -86,4 +90,4 @@ export type Member = { user_id: string; display_name: string };
 export type RigGroupMap = Record<string, string>;
 
 export const RIG_COLUMNS =
-  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, master, verdict, tone, status, research_status, research_error, created_at";
+  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, photo_path, photo_source_url, master, verdict, tone, status, research_status, research_error, created_at";

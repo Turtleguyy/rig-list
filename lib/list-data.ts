@@ -36,6 +36,9 @@ export type ListData = {
   prefs: FreshPrefs;
 };
 
+/** Signed photo URLs outlive a long day on the lot without a reload. */
+const PHOTO_URL_SECONDS = 12 * 60 * 60;
+
 function must<T>(label: string, res: { data: T | null; error: { message: string } | null }): T {
   if (res.error || res.data === null) throw new Error(`${label}: ${res.error?.message ?? "no data"}`);
   return res.data;
@@ -100,6 +103,17 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       return rest;
     });
 
+  // Banner photos live in a private bucket; sign them as this user (the
+  // storage policy checks membership). Optional: a card without its photo
+  // is still a card, so a failure is logged, not fatal.
+  const photoUrls = new Map<string, string>();
+  const photoPaths = [...new Set((rigs as unknown as Rig[]).map((r) => r.photo_path).filter((p): p is string => !!p))];
+  if (photoPaths.length) {
+    const signed = await supabase.storage.from("rig-photos").createSignedUrls(photoPaths, PHOTO_URL_SECONDS);
+    if (signed.error) console.error("loadListData: photos:", signed.error.message);
+    for (const s of signed.data ?? []) if (s.path && s.signedUrl && !s.error) photoUrls.set(s.path, s.signedUrl);
+  }
+
   // Optional: without them the cards use the list's defaults, so a failed
   // read is logged, not fatal.
   if (prefs.error) console.error("loadListData: user_list_prefs:", prefs.error.message);
@@ -123,6 +137,7 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       dry_weight_lb: r.dry_weight_lb === null ? null : Number(r.dry_weight_lb),
       gvwr_lb: r.gvwr_lb === null ? null : Number(r.gvwr_lb),
       pin_weight_lb: r.pin_weight_lb === null ? null : Number(r.pin_weight_lb),
+      photo_url: r.photo_path ? (photoUrls.get(r.photo_path) ?? null) : null,
     })),
     groups: orderGroups(groups as Group[]),
     rigGroups: Object.fromEntries(rigGroups.map((rg) => [rg.rig_id as string, rg.group_id as string])),

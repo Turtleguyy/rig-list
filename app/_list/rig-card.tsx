@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import Image from "next/image";
 import {
   STATUSES,
   type Criterion,
@@ -120,6 +121,8 @@ export function RigCard({
         flash ? "ring-2 ring-accent" : ""
       }`}
     >
+      {rig.photo_url ? <Banner key={rig.photo_url} src={rig.photo_url} href={rig.photo_source_url} /> : null}
+
       {rig.research_status === "pending" || rig.research_status === "running" ? (
         <p className="flex items-center gap-2 text-sm text-muted">
           <span className="h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden="true" />
@@ -400,5 +403,38 @@ function Fold({ title, peek, children }: { title: string; peek: string; children
       </summary>
       <div className="pb-3 pl-4">{children}</div>
     </details>
+  );
+}
+
+/**
+ * The rig's photo, ~180px tall and cropped to fill. Lazy-loaded with a
+ * skeleton; if it fails to load it disappears without leaving a gap. Tapping
+ * opens the page it came from. Signed (private) URLs skip Next's optimizer.
+ */
+function Banner({ src, href }: { src: string; href: string | null }) {
+  const [state, setState] = useState<"loading" | "ok" | "gone">("loading");
+  if (state === "gone") return null;
+  const img = (
+    <>
+      {state === "loading" ? <span className="absolute inset-0 bg-line motion-safe:animate-pulse" aria-hidden="true" /> : null}
+      <Image
+        src={src}
+        alt=""
+        fill
+        unoptimized
+        sizes="(min-width: 768px) 640px, 100vw"
+        className="object-cover"
+        onLoad={() => setState("ok")}
+        onError={() => setState("gone")}
+      />
+    </>
+  );
+  const box = "relative block h-[180px] overflow-hidden rounded-lg bg-line";
+  return href ? (
+    <a href={href} target="_blank" rel="noopener" className={box} aria-label="Photo source">
+      {img}
+    </a>
+  ) : (
+    <div className={box}>{img}</div>
   );
 }
