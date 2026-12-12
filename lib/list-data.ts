@@ -14,6 +14,8 @@ import {
 } from "./rig-types";
 import { orderGroups } from "./sections";
 import { afterPair, fetchAll, type Row } from "./fetch-all";
+import { parseLoanTerms, type LoanTerms } from "./loan";
+import type { FreshPrefs } from "./loan-sync";
 
 export type ListData = {
   list: { id: string; name: string; context: string };
@@ -25,6 +27,13 @@ export type ListData = {
   details: RigDetail[];
   notes: RigNote[];
   members: Member[];
+  /** lists.default_loan, cleaned up */
+  defaultLoan: LoanTerms;
+  /**
+   * Your own loan numbers (null = follow the defaults; undefined = couldn't
+   * load, and the list still shows) with the row's version (0 = no row).
+   */
+  prefs: FreshPrefs;
 };
 
 function must<T>(label: string, res: { data: T | null; error: { message: string } | null }): T {
@@ -49,8 +58,10 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       return q.order("id");
     });
 
-  const [list, rigs, groups, rigGroups, criteria, rigCriteria, details, notes, members] = await Promise.all([
-    supabase.from("lists").select("id, name, context").eq("id", listId).single(),
+  const [list, prefs, rigs, groups, rigGroups, criteria, rigCriteria, details, notes, members] = await Promise.all([
+    supabase.from("lists").select("id, name, context, default_loan").eq("id", listId).single(),
+    // RLS shows only your own row, so this is at most one.
+    supabase.from("user_list_prefs").select("down, apr, term_years, payoff_years, custom, version").eq("list_id", listId).maybeSingle(),
     allById("rigs", RIG_COLUMNS, "list_id", listId),
     allById("groups", "id, list_id, name, position, created_at", "list_id", listId),
     fetchAll<Row>("rig_groups", (after) => {
@@ -89,8 +100,21 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       return rest;
     });
 
+  // Optional: without them the cards use the list's defaults, so a failed
+  // read is logged, not fatal.
+  if (prefs.error) console.error("loadListData: user_list_prefs:", prefs.error.message);
+  const { default_loan, ...listRow } = must("list", list) as ListData["list"] & { default_loan: unknown };
+  const defaultLoan = parseLoanTerms(default_loan);
+
   return {
-    list: must("list", list) as ListData["list"],
+    list: listRow,
+    defaultLoan,
+    prefs: prefs.error
+      ? { prefs: undefined, version: 0 }
+      : {
+          prefs: prefs.data?.custom ? parseLoanTerms(prefs.data, defaultLoan) : null,
+          version: Number(prefs.data?.version ?? 0),
+        },
     rigs: (rigs as unknown as Rig[]).map((r) => ({
       ...r,
       // numeric columns can arrive as strings

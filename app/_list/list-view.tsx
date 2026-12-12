@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { db } from "@/lib/supabase/client";
 import type { ListData } from "@/lib/list-data";
 import type { CriterionResult, Rig, RigCriterion, RigNote, Status } from "@/lib/rig-types";
@@ -9,7 +9,7 @@ import { buildSections, orderGroups, summarize } from "@/lib/sections";
 import { extractYear, findDuplicate, rigTitle } from "@/lib/rig-name";
 import { formatShortMoney } from "@/lib/format";
 import { newId } from "@/lib/uuid";
-import { expectRow, sequence, useSaves } from "@/app/_ui/saves";
+import { NotSavedChip, expectRow, sequence, useSaves } from "@/app/_ui/saves";
 import { settle } from "@/lib/save-queue";
 import { busyIds } from "@/lib/save-store";
 import { mergeFresh } from "@/lib/merge-fresh";
@@ -17,6 +17,28 @@ import { quickAddFields, userFieldMeta, type RigPatch } from "@/lib/rig-edit";
 import { useStoredFlags } from "@/app/_ui/use-stored-flags";
 import { RigCard, type RigActions } from "./rig-card";
 import { QuickAdd, type QuickAddInput } from "./quick-add";
+import { LoanControls } from "./loan-controls";
+import type { LoanTerms } from "@/lib/loan";
+import { acknowledge, localChange, mergeFreshPrefs, type LoanSync } from "@/lib/loan-sync";
+
+/**
+ * Your latest loan state per user and list, kept for the life of the tab like
+ * the save store. Leaving a list unmounts its view; coming back, this (merged
+ * with the fresh read) puts an unsaved change back on screen beside its chip.
+ */
+const loanMemory = new Map<string, LoanSync>();
+/** The mounted view's setter per user and list, so a write that lands later reaches it. */
+const loanSetters = new Map<string, Dispatch<SetStateAction<LoanSync>>>();
+
+/** A loan write landed as `version`: tell the mounted view, or the memory if none. */
+function acknowledgeLoan(memoryKey: string, version: number) {
+  const set = loanSetters.get(memoryKey);
+  if (set) set((s) => acknowledge(s, version));
+  else {
+    const remembered = loanMemory.get(memoryKey);
+    if (remembered) loanMemory.set(memoryKey, acknowledge(remembered, version));
+  }
+}
 
 export function ListView({ data, me }: { data: ListData; me: string }) {
   const { list, criteria, details, members } = data;
@@ -25,7 +47,26 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
   const [rigGroups, setRigGroups] = useState(data.rigGroups);
   const [rigCriteria, setRigCriteria] = useState(data.rigCriteria);
   const [notes, setNotes] = useState(data.notes);
+  // Your loan numbers. The save store is app-wide, so the key names the list:
+  // a failure on one list never shows on, or gets cleared by, another.
+  const loanKey = `loan:${list.id}`;
+  const memoryKey = `${me}:${list.id}`;
   const { failed, snapshot, save, enqueue, discard } = useSaves();
+  const loanBusy = !!(snapshot.pending[loanKey] || snapshot.failed[loanKey]);
+  const [loanSync, setLoanSync] = useState<LoanSync>(() => {
+    const remembered = loanMemory.get(memoryKey);
+    return mergeFreshPrefs(remembered ?? { prefs: undefined, since: 0 }, data.prefs, loanBusy);
+  });
+  useEffect(() => {
+    loanMemory.set(memoryKey, loanSync);
+  }, [memoryKey, loanSync]);
+  useEffect(() => {
+    loanSetters.set(memoryKey, setLoanSync);
+    return () => {
+      if (loanSetters.get(memoryKey) === setLoanSync) loanSetters.delete(memoryKey);
+    };
+  }, [memoryKey]);
+  const loan = loanSync.prefs ?? data.defaultLoan;
   // Fresh server data (e.g. coming back to a route Next kept alive) is merged
   // in, so the partner's changes show, but rigs with a pending or failed save
   // keep their local copy and chip. (A different list remounts instead:
@@ -38,6 +79,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
     setRigGroups(merged.rigGroups);
     setRigCriteria(merged.rigCriteria);
     setNotes(merged.notes);
+    setLoanSync(mergeFreshPrefs(loanSync, data.prefs, loanBusy));
   }
   const { flags: open, setFlag: setOpen } = useStoredFlags(`rig-list:sections:${list.id}`);
   const [toast, setToast] = useState<string | null>(null);
@@ -198,6 +240,40 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
     [save, enqueue, discard, patchRig, list.id, notes, me],
   );
 
+  // Every change writes the whole row. Reset (null) writes custom = false, so
+  // you follow the list's defaults again; the numbers stored with it are
+  // ignored. Same key = same queue, so writes land in order, and each landed
+  // write's version keeps older reads from undoing it.
+  const { defaultLoan } = data;
+  const writeLoan = useCallback(
+    (next: LoanTerms | null) => {
+      setLoanSync((s) => localChange(s, next));
+      const terms = next ?? defaultLoan;
+      void save(loanKey, async () => {
+        const res = await db()
+          .from("user_list_prefs")
+          .upsert(
+            {
+              user_id: me,
+              list_id: list.id,
+              down: terms.down,
+              apr: terms.apr,
+              term_years: terms.termYears,
+              payoff_years: terms.payoffYears,
+              custom: next !== null,
+            },
+            { onConflict: "user_id,list_id" },
+          )
+          .select("version")
+          .single();
+        if (!res.error) acknowledgeLoan(memoryKey, Number(res.data.version));
+        return res;
+      });
+    },
+    [save, me, list.id, loanKey, memoryKey, defaultLoan],
+  );
+  const resetLoan = useCallback(() => writeLoan(null), [writeLoan]);
+
   const addRig = useCallback(
     (input: QuickAddInput) => {
       const dup = findDuplicate(rigs, input.name, input.tourUrl);
@@ -313,6 +389,15 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         <Stat label="favorites" value={summary.favorites} />
       </ul>
 
+      <LoanControls
+        terms={loan}
+        isCustom={!!loanSync.prefs}
+        unavailable={loanSync.prefs === undefined}
+        onChange={writeLoan}
+        onReset={resetLoan}
+      />
+      <NotSavedChip failed={failed} prefix={loanKey} label="Loan numbers not saved" />
+
       {criteria.length === 0 ? (
         <Link
           href={`/settings?list=${encodeURIComponent(list.id)}#matters`}
@@ -359,6 +444,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
                     notes={notes}
                     members={members}
                     me={me}
+                    loan={loan}
                     failed={failed}
                     actions={actions}
                   />

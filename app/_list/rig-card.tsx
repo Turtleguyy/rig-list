@@ -21,6 +21,7 @@ import { CriterionSheet } from "./criterion-sheet";
 import { EditSheet } from "./edit-sheet";
 import { MARKS } from "./marks";
 import type { RigPatch } from "@/lib/rig-edit";
+import { assumptionsLine, computeLoan, type LoanTerms } from "@/lib/loan";
 
 export type RigActions = {
   setStatus(rigId: string, status: Status): void;
@@ -54,6 +55,7 @@ export function RigCard({
   notes,
   members,
   me,
+  loan,
   failed,
   actions,
 }: {
@@ -67,6 +69,7 @@ export function RigCard({
   notes: RigNote[];
   members: Member[];
   me: string;
+  loan: LoanTerms;
   failed: Parameters<typeof NotSavedChip>[0]["failed"];
   actions: RigActions;
 }) {
@@ -145,6 +148,8 @@ export function RigCard({
           {rig.price !== null ? formatMoney(rig.price) : <span className="text-muted">Ask</span>}
         </p>
       </div>
+
+      {rig.price !== null ? <PriceMath price={rig.price} terms={loan} /> : null}
 
       {rig.verdict ? <Verdict verdict={rig.verdict} tone={rig.tone} /> : null}
 
@@ -320,6 +325,37 @@ export function RigCard({
         onDelete={() => actions.deleteRig(rig.id)}
       />
     </article>
+  );
+}
+
+/** Monthly payment, interest, early payoff, then the assumptions behind them. */
+function PriceMath({ price, terms }: { price: number; terms: LoanTerms }) {
+  const loan = computeLoan(price, terms);
+  return (
+    <div className="-mt-1 flex flex-col gap-0.5 text-sm tabular-nums">
+      {loan.kind === "cash" ? (
+        <p className="font-medium">Pay cash, no loan</p>
+      ) : (
+        <>
+          <p>
+            <span className="font-semibold">{formatMoney(loan.monthly)}/mo</span>
+            <span className="text-muted"> · {formatMoney(loan.interest)} interest</span>
+          </p>
+          {loan.payoff ? (
+            <p>
+              Paid off in {loan.payoff.years} yr:{" "}
+              <span className="font-semibold">{formatMoney(loan.payoff.monthly)}/mo</span>{" "}
+              <span className="whitespace-nowrap">(+{formatMoney(loan.payoff.extra)})</span>
+              <span className="text-muted">
+                {" "}
+                · <span className="whitespace-nowrap">saves {formatMoney(loan.payoff.saved)}</span>
+              </span>
+            </p>
+          ) : null}
+        </>
+      )}
+      <p className="text-xs text-muted">{assumptionsLine(terms)}</p>
+    </div>
   );
 }
 

@@ -264,6 +264,89 @@ describe("loadListData", () => {
   it("refuses a non-member", async () => {
     await expect(loadListData(C.client, L)).rejects.toThrow();
   });
+
+  it("reads the list's default loan and only your own prefs", async () => {
+    const before = await loadListData(B.client, L);
+    expect(before.defaultLoan).toEqual({ down: 30000, apr: 8.5, termYears: 10, payoffYears: 5 });
+    expect(before.prefs).toEqual({ prefs: null, version: 0 }); // no row: follow the defaults
+
+    const mine = { list_id: L, down: 20000, apr: 6.75, term_years: 12, payoff_years: 7 };
+    expect((await B.client.from("user_list_prefs").upsert(mine, { onConflict: "user_id,list_id" })).error).toBeNull();
+    try {
+      const after = await loadListData(B.client, L);
+      expect(after.prefs.prefs).toEqual({ down: 20000, apr: 6.75, termYears: 12, payoffYears: 7 });
+      expect(after.prefs.version).toBeGreaterThan(0);
+      // A shares the list but not B's numbers.
+      expect((await loadListData(A.client, L)).prefs).toEqual({ prefs: null, version: 0 });
+      // B's prefs for L don't leak into B's other list.
+      expect((await loadListData(B.client, M)).prefs.prefs).toBeNull();
+
+      // Reset = custom false: back to the defaults, with a newer version.
+      const reset = await B.client
+        .from("user_list_prefs")
+        .upsert({ ...mine, custom: false }, { onConflict: "user_id,list_id" })
+        .select("version")
+        .single();
+      expect(reset.error).toBeNull();
+      const back = await loadListData(B.client, L);
+      expect(back.prefs).toEqual({ prefs: null, version: Number(reset.data!.version) });
+      expect(back.prefs.version).toBeGreaterThan(after.prefs.version);
+    } finally {
+      await B.client.from("user_list_prefs").delete().eq("list_id", L);
+    }
+  });
+
+  it("still loads the list when the prefs read fails", async () => {
+    // Same client, but the prefs query hits a table that doesn't exist.
+    const broken = new Proxy(B.client, {
+      get(target, prop, receiver) {
+        if (prop !== "from") return Reflect.get(target, prop, receiver);
+        return (table: string) => target.from(table === "user_list_prefs" ? "user_list_prefs_missing" : table);
+      },
+    }) as SupabaseClient;
+    const data = await loadListData(broken, L);
+    expect(data.rigs.map((r) => r.id)).toEqual([rigId]);
+    expect(data.prefs.prefs).toBeUndefined(); // "couldn't load", not "never changed"
+    expect(data.defaultLoan.down).toBe(30000);
+  });
+});
+
+describe("user_list_prefs.version", () => {
+  const row = { down: 10000, apr: 5, term_years: 7, payoff_years: 0 };
+  const versionOf = async (client: SupabaseClient, list: string) =>
+    Number((await client.from("user_list_prefs").select("version").eq("list_id", list).single()).data!.version);
+
+  afterAll(async () => {
+    await B.client.from("user_list_prefs").delete().in("list_id", [L, M]);
+  });
+
+  it("is stamped by the database on insert, ignoring any value sent", async () => {
+    const res = await B.client.from("user_list_prefs").insert({ ...row, list_id: M, version: 999999999 }).select("version").single();
+    expect(res.error).toBeNull();
+    expect(Number(res.data!.version)).not.toBe(999999999);
+  });
+
+  it("grows on every write, across rows (one sequence)", async () => {
+    const first = await versionOf(B.client, M);
+    await B.client.from("user_list_prefs").upsert({ ...row, list_id: L }, { onConflict: "user_id,list_id" });
+    const other = await versionOf(B.client, L);
+    await B.client.from("user_list_prefs").update({ apr: 6 }).eq("list_id", M);
+    const second = await versionOf(B.client, M);
+    expect(other).toBeGreaterThan(first);
+    expect(second).toBeGreaterThan(other);
+  });
+
+  it("grows again when a row is deleted and made anew", async () => {
+    const before = await versionOf(B.client, M);
+    await B.client.from("user_list_prefs").delete().eq("list_id", M);
+    await B.client.from("user_list_prefs").insert({ ...row, list_id: M });
+    expect(await versionOf(B.client, M)).toBeGreaterThan(before);
+  });
+
+  it("can't be set by a client", async () => {
+    const res = await B.client.from("user_list_prefs").update({ version: 1 }).eq("list_id", M).select("version");
+    expect(res.error).not.toBeNull(); // no update grant on the column
+  });
 });
 
 describe("a non-member (C)", () => {

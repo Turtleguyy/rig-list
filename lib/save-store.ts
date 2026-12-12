@@ -16,6 +16,8 @@ export function createSaveStore(onError: (key: string, message: string) => void 
   const run = createQueues();
   const listeners = new Set<() => void>();
   const discarded = new Set<string>();
+  /** key → number of the latest save made under it */
+  const latest = new Map<string, number>();
   let snapshot: SaveSnapshot = { pending: {}, failed: {} };
 
   const update = (next: SaveSnapshot) => {
@@ -36,6 +38,8 @@ export function createSaveStore(onError: (key: string, message: string) => void 
    */
   function save(key: string, write: () => PromiseLike<Outcome>, queue = key): Promise<boolean> {
     discarded.delete(key);
+    const generation = (latest.get(key) ?? 0) + 1;
+    latest.set(key, generation);
     const attempt = async (): Promise<boolean> => {
       try {
         if (discarded.has(key)) return true; // its row was deleted: nothing left to save
@@ -43,7 +47,7 @@ export function createSaveStore(onError: (key: string, message: string) => void 
         if (discarded.has(key)) return true;
         const failed = { ...snapshot.failed };
         if (outcome.error) {
-          failed[key] = { message: outcome.error.message, retry: start };
+          failed[key] = { message: outcome.error.message, retry };
           onError(key, outcome.error.message);
         } else {
           delete failed[key];
@@ -58,6 +62,10 @@ export function createSaveStore(onError: (key: string, message: string) => void 
       bump(key, 1);
       return run(queue, attempt);
     };
+    // A later save under this key replaces this one, so retrying this one
+    // then (from a chip still showing its failure) must not write its older
+    // value over the newer one: it's a no-op, and the newer save decides.
+    const retry = () => (latest.get(key) === generation ? start() : Promise.resolve(true));
     return start();
   }
 
@@ -97,12 +105,18 @@ export function createSaveStore(onError: (key: string, message: string) => void 
   };
 }
 
-/** Rig ids with a pending or failed save, from keys shaped "<rigId>:<what>". */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Rig ids with a pending or failed save, from keys shaped "<rigId>:<what>".
+ * Other keys ("loan:<listId>", "list:name", "groups:…") don't start with a
+ * uuid, so they never count as a rig.
+ */
 export function busyIds(snapshot: SaveSnapshot): Set<string> {
   const ids = new Set<string>();
   for (const key of [...Object.keys(snapshot.pending), ...Object.keys(snapshot.failed)]) {
     const id = key.split(":")[0];
-    if (id) ids.add(id);
+    if (UUID.test(id)) ids.add(id);
   }
   return ids;
 }

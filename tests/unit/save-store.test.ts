@@ -88,6 +88,37 @@ describe("createSaveStore", () => {
     expect(Object.keys(store.getSnapshot().failed)).toEqual(["r2:status"]);
   });
 
+  it("retrying a save a newer one replaced does nothing (no older value over the newer)", async () => {
+    const store = createSaveStore();
+    const writes: string[] = [];
+    await store.save("loan:L", () => (writes.push("apr 7"), fail()));
+    const oldRetry = store.getSnapshot().failed["loan:L"].retry;
+    // A newer full-row save is queued; the chip still shows the old failure.
+    const newer = deferred();
+    const pending = store.save("loan:L", () => (writes.push("term 15"), newer.write()));
+    await expect(oldRetry()).resolves.toBe(true);
+    newer.resolve({ error: null });
+    await pending;
+    expect(writes).toEqual(["apr 7", "term 15"]); // the old one never ran again
+    expect(store.getSnapshot()).toEqual({ pending: {}, failed: {} });
+  });
+
+  it("if the newer save fails too, its retry is the live one", async () => {
+    const store = createSaveStore();
+    const writes: string[] = [];
+    let healthy = false;
+    const write = (name: string) => () => (writes.push(name), healthy ? ok() : fail());
+    await store.save("loan:L", write("old"));
+    const oldRetry = store.getSnapshot().failed["loan:L"].retry;
+    await store.save("loan:L", write("new"));
+    healthy = true;
+    await oldRetry(); // stale: no-op
+    expect(Object.keys(store.getSnapshot().failed)).toEqual(["loan:L"]);
+    await store.getSnapshot().failed["loan:L"].retry();
+    expect(writes).toEqual(["old", "new", "new"]);
+    expect(store.getSnapshot().failed).toEqual({});
+  });
+
   it("keeps the snapshot object stable while nothing changes", () => {
     const store = createSaveStore();
     expect(store.getSnapshot()).toBe(store.getSnapshot());
@@ -95,12 +126,25 @@ describe("createSaveStore", () => {
 });
 
 describe("busyIds", () => {
-  it("collects ids from pending and failed keys", () => {
+  const A = "0b5c3a52-9f1e-4c55-8a40-6d2f1b7e9a01";
+  const B = "7e2d4f10-3c8b-4a9e-b1f2-5a6c7d8e9f02";
+  const retry = () => Promise.resolve(true);
+
+  it("collects rig ids from pending and failed keys", () => {
     expect(
       busyIds({
-        pending: { "rig-a:status": 1 },
-        failed: { "rig-b:insert": { message: "x", retry: () => Promise.resolve(true) } },
+        pending: { [`${A}:status`]: 1 },
+        failed: { [`${B}:insert`]: { message: "x", retry } },
       }),
-    ).toEqual(new Set(["rig-a", "rig-b"]));
+    ).toEqual(new Set([A, B]));
+  });
+
+  it("ignores keys that aren't a rig's (loan prefs, list settings)", () => {
+    expect(
+      busyIds({
+        pending: { [`loan:${A}`]: 1, "list:name": 1 },
+        failed: { [`groups:${B}:name`]: { message: "x", retry } },
+      }),
+    ).toEqual(new Set());
   });
 });
