@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { db } from "@/lib/supabase/client";
 import type { ListData } from "@/lib/list-data";
-import type { CriterionResult, Rig, RigCriterion, RigNote, Status } from "@/lib/rig-types";
+import type { CriterionResult, FieldMeta, Rig, RigCriterion, RigDetail, RigNote, Status } from "@/lib/rig-types";
 import { buildSections, orderGroups, summarize } from "@/lib/sections";
 import { extractYear, findDuplicate, rigTitle } from "@/lib/rig-name";
 import { formatShortMoney } from "@/lib/format";
@@ -13,14 +14,20 @@ import { NotSavedChip, expectRow, sequence, useSaves } from "@/app/_ui/saves";
 import { settle } from "@/lib/save-queue";
 import { busyIds } from "@/lib/save-store";
 import { mergeFresh } from "@/lib/merge-fresh";
+import { saveDetailLine } from "@/lib/detail-save";
+import { confirmCriterionWrite, confirmFieldWrites } from "@/lib/confirm";
 import { createPendingEdits } from "@/lib/pending-edits";
-import { quickAddFields, userFieldMeta, type RigPatch } from "@/lib/rig-edit";
+import { editWrites, quickAddFields, userFieldMeta, type RigPatch } from "@/lib/rig-edit";
 import { useStoredFlags } from "@/app/_ui/use-stored-flags";
 import { RigCard, type RigActions } from "./rig-card";
 import { QuickAdd, type QuickAddInput } from "./quick-add";
 import { LoanControls } from "./loan-controls";
 import type { LoanTerms } from "@/lib/loan";
 import { acknowledge, localChange, mergeFreshPrefs, type LoanSync } from "@/lib/loan-sync";
+import { startResearch } from "@/lib/research-client";
+import { awaitingResearch } from "@/lib/research-status";
+import { serverNow, syncServerClock } from "@/lib/server-clock";
+import { removePhoto } from "./actions";
 
 /**
  * Your latest loan state per user and list, kept for the life of the tab like
@@ -35,6 +42,28 @@ const loanMemory = new Map<string, LoanSync>();
  * and a list view built from fresh data lays them back over the server rows.
  */
 const pendingEdits = createPendingEdits();
+/**
+ * Research starts that failed before the server could record them (no
+ * signal, a lost request): rig id → error. The server still says 'pending'
+ * for these, so a refresh would otherwise hide the error. The route records
+ * every refusal it makes on the rig itself (budget, research off).
+ */
+const startFailures = new Map<string, string>();
+
+/** Lays unrecorded start failures over server rows that still say 'pending'. */
+function withStartFailures(rigs: Rig[]): Rig[] {
+  if (startFailures.size === 0) return rigs;
+  return rigs.map((r) => {
+    const error = startFailures.get(r.id);
+    if (error === undefined) return r;
+    if (r.research_status !== "pending") {
+      startFailures.delete(r.id); // the server has moved on
+      return r;
+    }
+    return { ...r, research_status: "failed", research_error: error };
+  });
+}
+
 /** The mounted view's setter per user and list, so a write that lands later reaches it. */
 const loanSetters = new Map<string, Dispatch<SetStateAction<LoanSync>>>();
 
@@ -49,12 +78,15 @@ function acknowledgeLoan(memoryKey: string, version: number) {
 }
 
 export function ListView({ data, me }: { data: ListData; me: string }) {
-  const { list, criteria, details, members } = data;
+  const { list, criteria, members } = data;
+  const router = useRouter();
   const groups = useMemo(() => orderGroups(data.groups), [data.groups]);
-  const [rigs, setRigs] = useState(() => pendingEdits.apply(data.rigs));
+  const [rigs, setRigs] = useState(() => withStartFailures(pendingEdits.apply(data.rigs)));
   const [rigGroups, setRigGroups] = useState(data.rigGroups);
   const [rigCriteria, setRigCriteria] = useState(data.rigCriteria);
   const [notes, setNotes] = useState(data.notes);
+  const [details, setDetails] = useState(data.details);
+  const [fieldMeta, setFieldMeta] = useState(data.fieldMeta);
   // Your loan numbers. The save store is app-wide, so the key names the list:
   // a failure on one list never shows on, or gets cleared by, another.
   const loanKey = `loan:${list.id}`;
@@ -82,10 +114,17 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
   const [loaded, setLoaded] = useState(data);
   if (loaded !== data) {
     setLoaded(data);
-    const merged = mergeFresh({ rigs, rigGroups, rigCriteria, notes }, data, busyIds(snapshot));
-    setRigs(merged.rigs);
+    const merged = mergeFresh(
+      { rigs, rigGroups, rigCriteria, details, fieldMeta, notes },
+      data,
+      busyIds(snapshot),
+      { edits: pendingEdits.get, saving: (key) => !!(snapshot.pending[key] || snapshot.failed[key]), me },
+    );
+    setRigs(withStartFailures(merged.rigs));
     setRigGroups(merged.rigGroups);
     setRigCriteria(merged.rigCriteria);
+    setDetails(merged.details);
+    setFieldMeta(merged.fieldMeta);
     setNotes(merged.notes);
     setLoanSync(mergeFreshPrefs(loanSync, data.prefs, loanBusy));
   }
@@ -104,6 +143,86 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
     toastTimer.current = setTimeout(() => setToast(null), 4500);
   }, []);
   useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  // Research runs on the server; its results arrive through realtime on rigs
+  // (RLS limits the feed to your lists). A change to a rig's research state
+  // or photo re-reads the list, which also brings its details and criteria.
+  // Phones drop sockets when locked, so coming back to the app, and a slow
+  // poll while anything is researching, catch what realtime missed.
+  const rigsRef = useRef(rigs);
+  const rigCriteriaRef = useRef(rigCriteria);
+  useEffect(() => {
+    rigsRef.current = rigs;
+    rigCriteriaRef.current = rigCriteria;
+  }, [rigs, rigCriteria]);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const refresh = useCallback(() => {
+    clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => router.refresh(), 300);
+  }, [router]);
+  useEffect(() => () => clearTimeout(refreshTimer.current), []);
+
+  useEffect(() => {
+    const supabase = db();
+    let stopped = false;
+    // The socket must carry the user's token before joining: without it the
+    // join runs as anon, which can't read rigs, and Supabase refuses the
+    // subscription ("invalid column for filter list_id"). On first load the
+    // session is still being read when this runs, so wait for it.
+    const channel = supabase
+      .channel(`rigs:${list.id}`)
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "rigs", filter: `list_id=eq.${list.id}` },
+        (payload) => {
+          const row = payload.new as Partial<Rig>;
+          const local = rigsRef.current.find((r) => r.id === row.id);
+          if (!local || local.research_status !== row.research_status || local.photo_path !== row.photo_path) refresh();
+        },
+      );
+    void supabase.realtime
+      .setAuth()
+      .catch(() => {}) // no token: the poll and the refresh on return still catch results
+      .then(() => {
+        if (!stopped) channel.subscribe();
+      });
+    return () => {
+      stopped = true;
+      void supabase.removeChannel(channel);
+    };
+  }, [list.id, refresh]);
+
+  // The card's research state depends on the clock (time-outs, a rig whose
+  // research never started), so it re-renders every so often while waiting.
+  // Times are on the server's clock (lib/server-clock.ts).
+  // The first render uses the server's read time, as the server's HTML did.
+  const [now, setNow] = useState(data.readAt);
+  const researching = rigs.some((r) => awaitingResearch(r, now));
+  useEffect(() => {
+    void syncServerClock().then(() => setNow(serverNow()));
+  }, []);
+  useEffect(() => {
+    if (!researching) return;
+    const tick = setInterval(() => setNow(serverNow()), 15_000);
+    return () => clearInterval(tick);
+  }, [researching]);
+
+  useEffect(() => {
+    if (!researching) return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      refresh();
+      void syncServerClock();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const poll = setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, 30_000);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(poll);
+    };
+  }, [researching, refresh]);
 
   /** Opens the rig's section, scrolls to its card and highlights it briefly. */
   const reveal = useCallback(
@@ -126,6 +245,44 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
     setRigs((prev) => prev.map((r) => (r.id === rigId ? { ...r, ...patch } : r)));
   }, []);
 
+  /** Local copy of field meta: these fields are ours now (no "unverified" marker). */
+  const markOurs = useCallback((rigId: string, fields: string[], keepSource = false) => {
+    setFieldMeta((prev) => {
+      const old = new Map(prev.filter((m) => m.rig_id === rigId).map((m) => [m.field, m]));
+      const mine: FieldMeta[] = fields.map((field) => ({
+        rig_id: rigId,
+        field,
+        origin: "user",
+        verified: true,
+        source_url: keepSource ? (old.get(field)?.source_url ?? null) : null,
+      }));
+      return [...prev.filter((m) => !(m.rig_id === rigId && fields.includes(m.field))), ...mine];
+    });
+  }, []);
+
+  /** Starts (or retries) research. The card shows progress at once; realtime brings the result. */
+  const research = useCallback(
+    async (rigId: string) => {
+      const before = rigs.find((r) => r.id === rigId);
+      startFailures.delete(rigId);
+      patchRig(rigId, {
+        research_status: "running",
+        research_error: null,
+        research_started_at: new Date(serverNow()).toISOString(),
+      });
+      const outcome = await startResearch(rigId);
+      if (outcome.ok) return;
+      if (outcome.status === 409) return; // already running: keep showing it
+      startFailures.set(rigId, outcome.error);
+      patchRig(rigId, {
+        research_status: "failed",
+        research_error: outcome.error,
+        research_started_at: before?.research_started_at ?? null,
+      });
+    },
+    [rigs, patchRig],
+  );
+
   /**
    * Edited by us: origin 'user', verified, so research never overwrites it.
    * One key per rig; the write carries every unsaved field of the rig, so a
@@ -137,20 +294,18 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
       patchRig(rigId, patch);
       const all = pendingEdits.add(rigId, patch);
       const meta = userFieldMeta(rigId, Object.keys(all));
+      markOurs(rigId, Object.keys(patch));
       void save(
         `${rigId}:edit`,
         async () => {
-          const outcome = await sequence(
-            () => expectRow(db().from("rigs").update(all).eq("id", rigId).select("id")),
-            () => db().from("rig_field_meta").upsert(meta, { onConflict: "rig_id,field" }),
-          );
+          const outcome = await sequence(...editWrites(db(), rigId, all, meta));
           if (!outcome.error) pendingEdits.saved(rigId, all);
           return outcome;
         },
         rigId,
       );
     },
-    [patchRig, save],
+    [patchRig, save, markOurs],
   );
 
   // Every write for one rig goes through that rig's queue (the rig id), so an
@@ -187,7 +342,15 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
       },
 
       setCriterion(rigId: string, criterionId: string, result: CriterionResult, note: string | null) {
-        const row: RigCriterion = { rig_id: rigId, criterion_id: criterionId, result, note };
+        const row: RigCriterion = {
+          rig_id: rigId,
+          criterion_id: criterionId,
+          result,
+          note,
+          origin: "user",
+          verified: true,
+          source_url: null,
+        };
         setRigCriteria((prev) => [
           ...prev.filter((rc) => !(rc.rig_id === rigId && rc.criterion_id === criterionId)),
           row,
@@ -198,7 +361,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
           () =>
             db()
               .from("rig_criteria")
-              .upsert({ ...row, origin: "user", verified: true, source_url: null }, { onConflict: "rig_id,criterion_id" }),
+              .upsert(row, { onConflict: "rig_id,criterion_id" }),
           rigId,
         );
       },
@@ -236,6 +399,58 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
 
       updateRig: editRig,
 
+      research(rigId: string) {
+        void research(rigId);
+      },
+
+      /**
+       * "Looks right": the AI's values become ours (origin 'user', verified),
+       * keeping their source link, so research never replaces them.
+       */
+      confirmFields(rigId: string, fields: string[]) {
+        const rig = rigsRef.current.find((r) => r.id === rigId);
+        if (!rig) return;
+        markOurs(rigId, fields, true);
+        void save(
+          `${rigId}:confirm:${fields.join(",")}`,
+          () => sequence(...confirmFieldWrites(db(), rig, fields)),
+          rigId,
+        );
+      },
+
+      confirmCriterion(rigId: string, criterionId: string) {
+        const seen = rigCriteriaRef.current.find((rc) => rc.rig_id === rigId && rc.criterion_id === criterionId);
+        if (!seen) return;
+        setRigCriteria((prev) =>
+          prev.map((rc) => (rc === seen ? { ...rc, origin: "user", verified: true } : rc)),
+        );
+        void save(`${rigId}:criterion:${criterionId}`, () => confirmCriterionWrite(db(), seen), rigId);
+      },
+
+      saveDetail(detail: RigDetail, value: string | null) {
+        // null = confirm as is; a string = our edit. Either way it's ours now,
+        // and the value we saw is what's saved.
+        const line = { ...detail, value: value ?? detail.value };
+        setDetails((prev) =>
+          prev.map((d) => (d.id === detail.id ? { ...d, value: line.value, origin: "user", verified: true } : d)),
+        );
+        void save(`${detail.rig_id}:detail:${detail.id}`, () => saveDetailLine(db(), line), detail.rig_id);
+      },
+
+      removePhoto(rigId: string) {
+        // Ours now: no photo, and research won't put one back.
+        patchRig(rigId, { photo_path: null, photo_source_url: null, photo_url: null });
+        markOurs(rigId, ["photo_path"]);
+        void save(
+          `${rigId}:photo`,
+          async () => {
+            const error = await removePhoto(rigId);
+            return { error: error ? { message: error } : null };
+          },
+          rigId,
+        );
+      },
+
       async deleteRig(rigId: string) {
         // Not optimistic: it's behind a confirm, and a "deleted" card that
         // comes back would be worse than a short wait. Queued behind the rig's
@@ -258,7 +473,7 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         return null;
       },
     }),
-    [save, enqueue, discard, patchRig, editRig, list.id, notes, me],
+    [save, enqueue, discard, patchRig, editRig, research, markOurs, list.id, notes, me],
   );
 
   // Every change writes the whole row. Reset (null) writes custom = false, so
@@ -354,7 +569,8 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
         tone: null,
         status: "New",
         research_error: null,
-        created_at: new Date().toISOString(),
+        research_started_at: null,
+        created_at: new Date(serverNow()).toISOString(), // the server sets its own; this is close
         ...row,
       };
       setRigs((prev) => [...prev, rig]);
@@ -368,10 +584,14 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
             () => db().from("rig_field_meta").upsert(meta, { onConflict: "rig_id,field" }),
           ),
         id,
-      );
+      ).then((saved) => {
+        // Research starts once the row exists. If this never happens (no
+        // signal), the card offers Retry after a minute.
+        if (saved) void research(id);
+      });
       reveal(id, "ungrouped");
     },
-    [rigs, list.id, save, editRig, say, reveal],
+    [rigs, list.id, save, editRig, say, reveal, research],
   );
 
   return (
@@ -453,6 +673,8 @@ export function ListView({ data, me }: { data: ListData; me: string }) {
                     criteria={criteria}
                     rigCriteria={rigCriteria}
                     details={details}
+                    fieldMeta={fieldMeta}
+                    now={now}
                     notes={notes}
                     members={members}
                     me={me}

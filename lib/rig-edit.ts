@@ -3,6 +3,8 @@
 // touches it again), so only fields the user actually edited may be written.
 import { TONES, TRUCK_CLASSES, type Rig } from "./rig-types";
 import { parseNumberInput, parseUrlLines } from "./format";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { expectRow, type Outcome } from "./save-queue";
 
 export const TEXT_FIELDS = ["name_raw", "make", "model", "type", "location", "seller", "master", "verdict"] as const;
 export const NUMBER_FIELDS = ["year", "price", "length_ft", "dry_weight_lb", "gvwr_lb", "pin_weight_lb", "sleeps"] as const;
@@ -101,4 +103,22 @@ export function userFieldMeta(rigId: string, fields: string[]) {
 /** The fields quick add fills from what the user typed (all of them are theirs). */
 export function quickAddFields(input: { price: number | null; tourUrl: string | null }): string[] {
   return ["name_raw", ...(input.price !== null ? ["price"] : []), ...(input.tourUrl !== null ? ["tour_urls"] : [])];
+}
+
+/**
+ * The writes for an edit, in order. The field meta (origin 'user') goes
+ * first: research skips a field once it's ours, so a run landing between the
+ * two writes leaves the field alone, or writes it and is then overwritten by
+ * our value. The other order let the AI's value win and get marked as ours.
+ */
+export function editWrites(
+  db: SupabaseClient,
+  rigId: string,
+  patch: RigPatch,
+  meta: ReturnType<typeof userFieldMeta>,
+): (() => PromiseLike<Outcome>)[] {
+  return [
+    () => db.from("rig_field_meta").upsert(meta, { onConflict: "rig_id,field" }),
+    () => expectRow(db.from("rigs").update(patch).eq("id", rigId).select("id")),
+  ];
 }

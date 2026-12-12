@@ -82,6 +82,15 @@ export function createHarness({ base, browser, artifacts }) {
       const { error } = await admin.auth.admin.deleteUser(id);
       if (error) console.warn(`cleanup user ${id}: ${error.message}`);
     }
+    // Photos live in storage under the list's folder; deleting the list
+    // doesn't remove them.
+    for (const listId of listIds) {
+      const { data: files } = await admin.storage.from("rig-photos").list(listId, { limit: 1000 });
+      if (files?.length) {
+        const { error } = await admin.storage.from("rig-photos").remove(files.map((f) => `${listId}/${f.name}`));
+        if (error) console.warn(`cleanup photos ${listId}: ${error.message}`);
+      }
+    }
     if (listIds.length) {
       const { error } = await admin.from("lists").delete().in("id", listIds);
       if (error) console.warn(`cleanup lists: ${error.message}`);

@@ -1,0 +1,156 @@
+// What a research run must return.
+//
+// Two layers: `ResearchWire` is what the model is constrained to (structured
+// outputs allow at most 16 nullable/union parameters, so card values travel
+// as {field, value, source_url} rows of strings), and `parseResearch` turns
+// it into typed values. Anything that doesn't validate fails the whole job:
+// nothing partial is ever written.
+import { z } from "zod";
+
+export const CARD_FIELDS = [
+  "year",
+  "make",
+  "model",
+  "type",
+  "price",
+  "location",
+  "seller",
+  "length_ft",
+  "dry_weight_lb",
+  "gvwr_lb",
+  "pin_weight_lb",
+  "sleeps",
+  "truck_class",
+  "master",
+] as const;
+export type CardField = (typeof CARD_FIELDS)[number];
+
+const TRUCK_CLASSES = ["half", "3/4", "1-ton", "1-ton dually"] as const;
+
+export const ResearchWire = z.object({
+  card: z
+    .array(
+      z.object({
+        field: z.enum(CARD_FIELDS),
+        value: z.string(),
+        source_url: z.string(),
+      }),
+    )
+    .describe(
+      "One row per card field you found; leave out a field you couldn't source. Numbers as plain digits. " +
+        "type e.g. \"Fifth wheel\"; price = posted street price in USD from the best current listing; " +
+        "location = \"City, ST\" of that listing; seller = \"Dealer\" or \"Private\"; pin_weight_lb = dry pin weight; " +
+        `truck_class = smallest class that safely tows it loaded, one of ${TRUCK_CLASSES.map((t) => `"${t}"`).join(", ")}; ` +
+        'master = master bedroom location and bed, e.g. "Front, king".',
+    ),
+  verdict: z.string().describe("One or two sentences. Lead with any failed must-have."),
+  tone: z.enum(["win", "maybe", "no"]),
+  criteria: z.array(
+    z.object({
+      criterion_id: z.string(),
+      result: z.enum(["yes", "partial", "no", "unknown"]),
+      note: z.string().describe("Short, e.g. \"Rear bunk room w/ door, ~6'5\" × 8'\""),
+      source_url: z.string().nullable(),
+    }),
+  ),
+  details: z.array(
+    z.object({
+      section: z.string(),
+      label: z.string(),
+      value: z.string(),
+      source_url: z.string().nullable(),
+    }),
+  ),
+  listings: z
+    .array(
+      z.object({
+        url: z.string(),
+        price: z.number().nullable(),
+        location: z.string().nullable(),
+        seller: z.string().nullable(),
+        note: z.string().describe('e.g. "Sold", "Used, 2025", or ""'),
+      }),
+    )
+    .describe("Up to 5 current for-sale listings, cheapest first"),
+  found_tour_url: z.string().nullable(),
+  manufacturer_url: z.string().nullable().describe("The manufacturer's product page for this exact model"),
+});
+export type ResearchWire = z.infer<typeof ResearchWire>;
+
+export type CardValues = {
+  year: number;
+  make: string;
+  model: string;
+  type: string;
+  price: number;
+  location: string;
+  seller: string;
+  length_ft: number;
+  dry_weight_lb: number;
+  gvwr_lb: number;
+  pin_weight_lb: number;
+  sleeps: number;
+  truck_class: (typeof TRUCK_CLASSES)[number];
+  master: string;
+};
+
+export type SourcedCard = { [F in CardField]?: { value: CardValues[F]; source_url: string } };
+
+export type ResearchResult = Omit<ResearchWire, "card"> & { card: SourcedCard };
+
+const NUMBER_FIELDS: ReadonlySet<CardField> = new Set([
+  "year",
+  "price",
+  "length_ft",
+  "dry_weight_lb",
+  "gvwr_lb",
+  "pin_weight_lb",
+  "sleeps",
+]);
+const INTEGER_FIELDS: ReadonlySet<CardField> = new Set(["year", "sleeps"]);
+
+/** "14,995", "$66,995", "14995 lb", "41.5 ft" → number; anything else → null. */
+export function parseCardNumber(raw: string): number | null {
+  const s = raw.trim().replace(/^\$/, "").replace(/,/g, "").replace(/\s*(lbs?|ft|feet|usd)\.?$/i, "");
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
+  return Number(s);
+}
+
+export function isHttpUrl(raw: string | null | undefined): raw is string {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+/** Validates the model's JSON. Returns the typed result, or why it was rejected. */
+export function parseResearch(json: unknown): { ok: true; result: ResearchResult } | { ok: false; error: string } {
+  const wire = ResearchWire.safeParse(json);
+  if (!wire.success) {
+    const issue = wire.error.issues[0];
+    return { ok: false, error: `${issue?.path.join(".") || "answer"}: ${issue?.message ?? "invalid"}` };
+  }
+  const card: Record<string, { value: unknown; source_url: string }> = {};
+  for (const row of wire.data.card) {
+    if (card[row.field]) return { ok: false, error: `card.${row.field}: given twice` };
+    if (!isHttpUrl(row.source_url)) return { ok: false, error: `card.${row.field}: no source link` };
+    let value: unknown = row.value.trim();
+    if (NUMBER_FIELDS.has(row.field)) {
+      const n = parseCardNumber(row.value);
+      if (n === null || n <= 0) return { ok: false, error: `card.${row.field}: "${row.value}" isn't a number` };
+      if (INTEGER_FIELDS.has(row.field) && !Number.isInteger(n)) return { ok: false, error: `card.${row.field}: not a whole number` };
+      value = n;
+    } else if (row.field === "truck_class") {
+      if (!(TRUCK_CLASSES as readonly string[]).includes(value as string)) {
+        return { ok: false, error: `card.truck_class: "${row.value}" isn't a truck class` };
+      }
+    } else if (!value) {
+      continue; // an empty string is the same as not found
+    }
+    card[row.field] = { value, source_url: row.source_url };
+  }
+  return { ok: true, result: { ...wire.data, card: card as SourcedCard } };
+}

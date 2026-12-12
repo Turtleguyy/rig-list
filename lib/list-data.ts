@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   RIG_COLUMNS,
   type Criterion,
+  type FieldMeta,
   type Group,
   type Member,
   type Rig,
@@ -16,6 +17,7 @@ import { orderGroups } from "./sections";
 import { afterPair, fetchAll, type Row } from "./fetch-all";
 import { parseLoanTerms, type LoanTerms } from "./loan";
 import type { FreshPrefs } from "./loan-sync";
+import { withStaleRule } from "./research-status";
 
 export type ListData = {
   list: { id: string; name: string; context: string };
@@ -25,6 +27,7 @@ export type ListData = {
   criteria: Criterion[];
   rigCriteria: RigCriterion[];
   details: RigDetail[];
+  fieldMeta: FieldMeta[];
   notes: RigNote[];
   members: Member[];
   /** lists.default_loan, cleaned up */
@@ -34,6 +37,12 @@ export type ListData = {
    * load, and the list still shows) with the row's version (0 = no row).
    */
   prefs: FreshPrefs;
+  /**
+   * When the server read this (epoch ms, server clock). The list's first
+   * render uses it as "now" on both sides, so the server's HTML and the
+   * phone's first render agree even if the phone's clock is off.
+   */
+  readAt: number;
 };
 
 /** Signed photo URLs outlive a long day on the lot without a reload. */
@@ -61,7 +70,7 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       return q.order("id");
     });
 
-  const [list, prefs, rigs, groups, rigGroups, criteria, rigCriteria, details, notes, members] = await Promise.all([
+  const [list, prefs, rigs, groups, rigGroups, criteria, rigCriteria, details, fieldMeta, notes, members] = await Promise.all([
     supabase.from("lists").select("id, name, context, default_loan").eq("id", listId).single(),
     // RLS shows only your own row, so this is at most one.
     supabase.from("user_list_prefs").select("down, apr, term_years, payoff_years, custom, version").eq("list_id", listId).maybeSingle(),
@@ -76,12 +85,25 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
     fetchAll<Row>("rig_criteria", (after) => {
       let q = supabase
         .from("rig_criteria")
-        .select("rig_id, criterion_id, result, note, rigs!inner(list_id)", exact)
+        .select("rig_id, criterion_id, result, note, origin, verified, source_url, rigs!inner(list_id)", exact)
         .eq("rigs.list_id", listId);
       if (after) q = q.or(afterPair("rig_id", "criterion_id", after));
       return q.order("rig_id").order("criterion_id");
     }),
-    allById("rig_details", "id, rig_id, section, label, value, position, rigs!inner(list_id)", "rigs.list_id", listId),
+    allById(
+      "rig_details",
+      "id, rig_id, section, label, value, position, origin, verified, source_url, rigs!inner(list_id)",
+      "rigs.list_id",
+      listId,
+    ),
+    fetchAll<Row>("rig_field_meta", (after) => {
+      let q = supabase
+        .from("rig_field_meta")
+        .select("rig_id, field, origin, verified, source_url, rigs!inner(list_id)", exact)
+        .eq("rigs.list_id", listId);
+      if (after) q = q.or(afterPair("rig_id", "field", after));
+      return q.order("rig_id").order("field");
+    }),
     allById("rig_notes", "id, rig_id, author_id, body, updated_at, rigs!inner(list_id)", "rigs.list_id", listId),
     fetchAll<Row>("list_members", (after) => {
       let q = supabase.from("list_members").select("user_id", exact).eq("list_id", listId);
@@ -120,7 +142,9 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
   const { default_loan, ...listRow } = must("list", list) as ListData["list"] & { default_loan: unknown };
   const defaultLoan = parseLoanTerms(default_loan);
 
+  const readAt = Date.now();
   return {
+    readAt,
     list: listRow,
     defaultLoan,
     prefs: prefs.error
@@ -129,8 +153,9 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
           prefs: prefs.data?.custom ? parseLoanTerms(prefs.data, defaultLoan) : null,
           version: Number(prefs.data?.version ?? 0),
         },
+    // A run stuck past the time limit reads as failed (the route also marks it).
     rigs: (rigs as unknown as Rig[]).map((r) => ({
-      ...r,
+      ...withStaleRule(r, readAt),
       // numeric columns can arrive as strings
       price: r.price === null ? null : Number(r.price),
       length_ft: r.length_ft === null ? null : Number(r.length_ft),
@@ -144,6 +169,7 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
     criteria: orderGroups(criteria as Criterion[]), // by position (paged by id)
     rigCriteria: strip(rigCriteria) as RigCriterion[],
     details: (strip(details) as RigDetail[]).sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
+    fieldMeta: strip(fieldMeta) as FieldMeta[],
     notes: strip(notes) as RigNote[],
     members: profiles.map((p) => ({ user_id: p.id as string, display_name: (p.display_name as string) || "Member" })),
   };

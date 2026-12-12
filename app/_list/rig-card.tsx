@@ -6,6 +6,7 @@ import {
   STATUSES,
   type Criterion,
   type CriterionResult,
+  type FieldMeta,
   type Group,
   type Member,
   type Rig,
@@ -23,6 +24,8 @@ import { EditSheet } from "./edit-sheet";
 import { MARKS } from "./marks";
 import type { RigPatch } from "@/lib/rig-edit";
 import { assumptionsLine, computeLoan, type LoanTerms } from "@/lib/loan";
+import { researchView } from "@/lib/research-status";
+import { AiValue, DetailSheet, SourceSheet, UnverifiedTag, type SourceItem } from "./sources";
 
 export type RigActions = {
   setStatus(rigId: string, status: Status): void;
@@ -32,7 +35,42 @@ export type RigActions = {
   updateRig(rigId: string, patch: RigPatch): void;
   /** Resolves to an error message, or null once deleted. */
   deleteRig(rigId: string): Promise<string | null>;
+  /** Start research again (failed, timed out, or never started). */
+  research(rigId: string): void;
+  /** The AI's values are right: they become ours. */
+  confirmFields(rigId: string, fields: string[]): void;
+  confirmCriterion(rigId: string, criterionId: string): void;
+  /** null = confirm the detail line as is */
+  saveDetail(detail: RigDetail, value: string | null): void;
+  removePhoto(rigId: string): void;
 };
+
+const FIELD_LABELS: Record<string, string> = {
+  year: "Year",
+  make: "Make",
+  model: "Model",
+  type: "Type",
+  seller: "Seller",
+  location: "Location",
+  price: "Price",
+  length_ft: "Length",
+  dry_weight_lb: "Dry weight",
+  sleeps: "Sleeps",
+  master: "Master",
+  truck_class: "Truck",
+  verdict: "Verdict",
+  tone: "Tone",
+};
+
+function fieldText(rig: Rig, field: string): string {
+  const v = (rig as Record<string, unknown>)[field];
+  if (v === null || v === undefined || v === "") return "—";
+  if (field === "price") return formatMoney(v as number);
+  if (field === "length_ft") return `${formatNumber(v as number)} ft`;
+  if (field === "dry_weight_lb") return `${formatNumber(v as number)} lb`;
+  if (field === "truck_class") return TRUCK_LABELS[v as keyof typeof TRUCK_LABELS] ?? String(v);
+  return String(v);
+}
 
 const STATUS_BORDER: Record<Status, string> = {
   New: "border-l-line",
@@ -53,6 +91,8 @@ export function RigCard({
   criteria,
   rigCriteria,
   details,
+  fieldMeta,
+  now,
   notes,
   members,
   me,
@@ -67,6 +107,8 @@ export function RigCard({
   criteria: Criterion[];
   rigCriteria: RigCriterion[];
   details: RigDetail[];
+  fieldMeta: FieldMeta[];
+  now: number;
   notes: RigNote[];
   members: Member[];
   me: string;
@@ -76,10 +118,27 @@ export function RigCard({
 }) {
   const [criterionOpen, setCriterionOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [sourceFields, setSourceFields] = useState<string[] | null>(null);
+  const [detailOpen, setDetailOpen] = useState<string | null>(null);
+
+  const meta = new Map(fieldMeta.filter((m) => m.rig_id === rig.id).map((m) => [m.field, m]));
+  const unverified = (...fields: string[]) =>
+    fields.filter((f) => {
+      const m = meta.get(f);
+      return m?.origin === "ai" && !m.verified;
+    });
+  const isUnverified = (...fields: string[]) => unverified(...fields).length > 0;
+  const showSource = (...fields: string[]) => setSourceFields(unverified(...fields));
+  const sourceItems: SourceItem[] = (sourceFields ?? []).map((f) => ({
+    label: FIELD_LABELS[f] ?? f,
+    value: fieldText(rig, f),
+    source_url: meta.get(f)?.source_url ?? null,
+  }));
+  const research = researchView(rig, now);
 
   const title = rigTitle(rig);
   const tiktok = tiktokUrl(rig);
-  const meta = [rig.type, rig.seller ? `${rig.seller} seller` : null, rig.location].filter(Boolean).join(" · ");
+  const metaLine = [rig.type, rig.seller ? `${rig.seller} seller` : null, rig.location].filter(Boolean).join(" · ");
   const results = new Map(rigCriteria.filter((rc) => rc.rig_id === rig.id).map((rc) => [rc.criterion_id, rc]));
   const mine = details.filter((d) => d.rig_id === rig.id);
   const sections = [...new Set(mine.map((d) => d.section))];
@@ -89,15 +148,16 @@ export function RigCard({
   const nameOf = (id: string | null) =>
     id === null ? "From the old tracker" : (members.find((m) => m.user_id === id)?.display_name ?? "Former member");
 
-  const specs: [string, string][] = [];
-  if (rig.length_ft !== null) specs.push(["Length", `${formatNumber(rig.length_ft)} ft`]);
+  // [label, value, the field it comes from]
+  const specs: [string, string, string][] = [];
+  if (rig.length_ft !== null) specs.push(["Length", `${formatNumber(rig.length_ft)} ft`, "length_ft"]);
   if (rig.dry_weight_lb !== null) {
-    specs.push(["Dry weight", `${formatNumber(rig.dry_weight_lb)} lb`]);
-    specs.push(["Loaded est.", `${formatNumber(rig.dry_weight_lb + CARGO_LB)} lb`]);
+    specs.push(["Dry weight", `${formatNumber(rig.dry_weight_lb)} lb`, "dry_weight_lb"]);
+    specs.push(["Loaded est.", `${formatNumber(rig.dry_weight_lb + CARGO_LB)} lb`, "dry_weight_lb"]);
   }
-  if (rig.sleeps !== null) specs.push(["Sleeps", String(rig.sleeps)]);
-  if (rig.master) specs.push(["Master", rig.master]);
-  if (rig.truck_class) specs.push(["Truck", TRUCK_LABELS[rig.truck_class]]);
+  if (rig.sleeps !== null) specs.push(["Sleeps", String(rig.sleeps), "sleeps"]);
+  if (rig.master) specs.push(["Master", rig.master, "master"]);
+  if (rig.truck_class) specs.push(["Truck", TRUCK_LABELS[rig.truck_class], "truck_class"]);
 
   const tours = rig.tour_urls.map((url, i) => ({
     key: `tour-${i}-${url}`,
@@ -113,6 +173,8 @@ export function RigCard({
   }));
 
   const activeCriterion = criteria.find((c) => c.id === criterionOpen) ?? null;
+  const activeDetail = mine.find((d) => d.id === detailOpen) ?? null;
+  const photoUnverified = isUnverified("photo_path");
 
   return (
     <article
@@ -122,18 +184,65 @@ export function RigCard({
       }`}
     >
       {rig.photo_path && rig.photo_url ? (
-        <Banner key={rig.photo_path} src={rig.photo_url} href={httpUrl(rig.photo_source_url)} />
+        <Banner
+          key={rig.photo_path}
+          src={rig.photo_url}
+          href={httpUrl(rig.photo_source_url)}
+          footer={
+            photoUnverified ? (
+              <div className="flex flex-wrap items-center justify-between gap-x-3 text-sm">
+                <span className="flex items-center gap-1 text-muted">
+                  <UnverifiedTag /> photo found by the AI
+                </span>
+                <button
+                  type="button"
+                  onClick={() => actions.removePhoto(rig.id)}
+                  className="inline-flex min-h-11 items-center font-medium text-bad"
+                >
+                  Wrong photo · remove
+                </button>
+              </div>
+            ) : null
+          }
+        />
       ) : null}
 
-      {rig.research_status === "pending" || rig.research_status === "running" ? (
-        <p className="flex items-center gap-2 text-sm text-muted">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-          {rig.research_status === "running" ? "Researching…" : "Waiting for research"}
-        </p>
-      ) : rig.research_status === "failed" ? (
-        <p role="alert" className="text-sm text-bad">
-          Research failed{rig.research_error ? `: ${rig.research_error}` : "."}
-        </p>
+      {research.kind === "busy" ? (
+        <div aria-busy="true" className="flex flex-col gap-2">
+          <p className="flex min-h-11 items-center gap-2 text-sm text-muted">
+            <span className="h-2 w-2 rounded-full bg-accent motion-safe:animate-pulse" aria-hidden="true" />
+            {research.label}
+          </p>
+          {!rig.verdict ? (
+            <div className="flex flex-col gap-1.5" aria-hidden="true">
+              <span className="h-3 w-4/5 rounded bg-line motion-safe:animate-pulse" />
+              <span className="h-3 w-3/5 rounded bg-line motion-safe:animate-pulse" />
+              <span className="h-3 w-2/3 rounded bg-line motion-safe:animate-pulse" />
+            </div>
+          ) : null}
+        </div>
+      ) : research.kind === "idle" ? (
+        <div className="flex items-center gap-3 text-sm text-muted">
+          <p className="min-w-0 flex-1">Not researched yet.</p>
+          <button
+            type="button"
+            onClick={() => actions.research(rig.id)}
+            className="inline-flex h-11 shrink-0 items-center rounded-lg border border-line px-3 font-medium text-foreground"
+          >
+            Research this rig
+          </button>
+        </div>
+      ) : research.kind === "failed" ? (
+        <div role="alert" className="flex items-center gap-3 text-sm text-bad">
+          <p className="min-w-0 flex-1">Research failed: {research.error}</p>
+          <button
+            type="button"
+            onClick={() => actions.research(rig.id)}
+            className="inline-flex h-11 shrink-0 items-center rounded-lg border border-bad px-3 font-semibold"
+          >
+            Retry
+          </button>
+        </div>
       ) : null}
 
       <div className="flex items-start justify-between gap-3">
@@ -146,17 +255,46 @@ export function RigCard({
             ) : (
               title
             )}
+            {isUnverified("year", "make", "model") ? (
+              <button
+                type="button"
+                onClick={() => showSource("year", "make", "model")}
+                className="-my-3 inline-flex min-h-11 items-center align-middle"
+                aria-label="Unverified name: see source"
+              >
+                <UnverifiedTag />
+              </button>
+            ) : null}
           </h3>
-          {meta ? <p className="mt-0.5 text-sm text-muted">{meta}</p> : null}
+          {metaLine ? (
+            <p className="mt-0.5 text-sm text-muted">
+              <AiValue unverified={isUnverified("type", "seller", "location")} onOpen={() => showSource("type", "seller", "location")}>
+                {metaLine}
+              </AiValue>
+            </p>
+          ) : null}
         </div>
         <p className="shrink-0 text-right text-xl font-semibold tabular-nums">
-          {rig.price !== null ? formatMoney(rig.price) : <span className="text-muted">Ask</span>}
+          {rig.price !== null ? (
+            <AiValue unverified={isUnverified("price")} onOpen={() => showSource("price")}>
+              {formatMoney(rig.price)}
+            </AiValue>
+          ) : (
+            <span className="text-muted">Ask</span>
+          )}
         </p>
       </div>
 
       {rig.price !== null ? <PriceMath price={rig.price} terms={loan} /> : null}
 
-      {rig.verdict ? <Verdict verdict={rig.verdict} tone={rig.tone} /> : null}
+      {rig.verdict ? (
+        <Verdict
+          verdict={rig.verdict}
+          tone={rig.tone}
+          unverified={isUnverified("verdict", "tone")}
+          onSource={() => showSource("verdict", "tone")}
+        />
+      ) : null}
 
       {criteria.length ? (
         <ul className="flex flex-col" aria-label="What matters to us">
@@ -181,6 +319,7 @@ export function RigCard({
                     <span className={c.kind === "must" ? "font-semibold" : ""}>{c.name}</span>
                     {loud ? <span className="ml-1 text-xs tracking-wide uppercase">· fails a must</span> : null}
                     {rc?.note ? <span className={loud ? "" : "text-muted"}> — {rc.note}</span> : null}
+                    {rc?.origin === "ai" && !rc.verified ? <UnverifiedTag /> : null}
                   </span>
                 </button>
               </li>
@@ -191,10 +330,14 @@ export function RigCard({
 
       {specs.length ? (
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm sm:grid-cols-3">
-          {specs.map(([label, value]) => (
+          {specs.map(([label, value, field]) => (
             <div key={label} className="min-w-0">
               <dt className="text-xs text-muted">{label}</dt>
-              <dd>{value}</dd>
+              <dd className="break-words">
+                <AiValue unverified={isUnverified(field)} onOpen={() => showSource(field)}>
+                  {value}
+                </AiValue>
+              </dd>
             </div>
           ))}
         </dl>
@@ -206,12 +349,29 @@ export function RigCard({
             return (
               <Fold key={section} title={section} peek={rows[0]?.value ?? ""}>
                 <dl className="flex flex-col gap-1.5 text-sm">
-                  {rows.map((d) => (
-                    <div key={d.id}>
-                      {d.label ? <dt className="inline font-medium">{d.label}: </dt> : null}
-                      <dd className="inline">{d.value}</dd>
-                    </div>
-                  ))}
+                  {rows.map((d) =>
+                    d.origin === "ai" && !d.verified ? (
+                      <div key={d.id} className="flex flex-wrap items-baseline break-words">
+                        {d.label ? <dt className="font-medium">{d.label}:&nbsp;</dt> : null}
+                        <dd className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setDetailOpen(d.id)}
+                            className="-mx-1 min-h-11 rounded px-1 py-1.5 text-left break-words"
+                            aria-label={`${d.label ? `${d.label}: ` : ""}${d.value}, unverified: confirm or edit`}
+                          >
+                            <span className="underline decoration-muted decoration-dotted underline-offset-4">{d.value}</span>
+                            <UnverifiedTag />
+                          </button>
+                        </dd>
+                      </div>
+                    ) : (
+                      <div key={d.id} className="break-words">
+                        {d.label ? <dt className="inline font-medium">{d.label}: </dt> : null}
+                        <dd className="inline">{d.value}</dd>
+                      </div>
+                    ),
+                  )}
                 </dl>
               </Fold>
             );
@@ -317,6 +477,32 @@ export function RigCard({
           if (activeCriterion) actions.setCriterion(rig.id, activeCriterion.id, result, note);
           setCriterionOpen(null);
         }}
+        onConfirm={() => {
+          if (activeCriterion) actions.confirmCriterion(rig.id, activeCriterion.id);
+          setCriterionOpen(null);
+        }}
+      />
+      <SourceSheet
+        open={sourceFields !== null && sourceFields.length > 0}
+        title={title}
+        items={sourceItems}
+        onClose={() => setSourceFields(null)}
+        onConfirm={() => {
+          if (sourceFields?.length) actions.confirmFields(rig.id, sourceFields);
+          setSourceFields(null);
+        }}
+        onEdit={() => {
+          setSourceFields(null);
+          setEditing(true);
+        }}
+      />
+      <DetailSheet
+        detail={activeDetail ? { ...activeDetail, ai: activeDetail.origin === "ai" && !activeDetail.verified } : null}
+        onClose={() => setDetailOpen(null)}
+        onSave={(value) => {
+          if (activeDetail) actions.saveDetail(activeDetail, value);
+          setDetailOpen(null);
+        }}
       />
       <EditSheet
         open={editing}
@@ -364,7 +550,27 @@ function PriceMath({ price, terms }: { price: number; terms: LoanTerms }) {
   );
 }
 
-function Verdict({ verdict, tone }: { verdict: string; tone: Rig["tone"] }) {
+function Verdict({
+  verdict,
+  tone,
+  unverified,
+  onSource,
+}: {
+  verdict: string;
+  tone: Rig["tone"];
+  unverified: boolean;
+  onSource: () => void;
+}) {
+  const tag = unverified ? (
+    <button
+      type="button"
+      onClick={onSource}
+      className="-my-3 inline-flex min-h-11 items-center align-middle"
+      aria-label="Unverified verdict: confirm or edit"
+    >
+      <UnverifiedTag />
+    </button>
+  ) : null;
   const { head, rest } = splitVerdict(verdict);
   const dot = (
     <span
@@ -376,7 +582,10 @@ function Verdict({ verdict, tone }: { verdict: string; tone: Rig["tone"] }) {
     return (
       <p className="flex gap-2 text-sm leading-snug">
         {dot}
-        <span>{verdict}</span>
+        <span>
+          {verdict}
+          {tag}
+        </span>
       </p>
     );
   }
@@ -385,10 +594,15 @@ function Verdict({ verdict, tone }: { verdict: string; tone: Rig["tone"] }) {
       <summary className="flex min-h-11 cursor-pointer gap-2 py-1.5">
         {dot}
         <span>
-          {head} <span className="whitespace-nowrap text-accent">more</span>
+          {head}
+          {/* Seen while collapsed too; the tappable tag is inside, since a button can't sit in a summary. */}
+          {unverified ? <UnverifiedTag /> : null} <span className="whitespace-nowrap text-accent">more</span>
         </span>
       </summary>
-      <p className="mt-1 ml-[18px]">{rest}</p>
+      <p className="mt-1 ml-[18px]">
+        {rest}
+        {tag}
+      </p>
     </details>
   );
 }
@@ -418,7 +632,7 @@ function Fold({ title, peek, children }: { title: string; peek: string; children
  * back to the skeleton or download the photo again. If that URL has expired
  * by the time it loads, it retries once with the newest one.
  */
-function Banner({ src, href }: { src: string; href: string | null }) {
+function Banner({ src, href, footer }: { src: string; href: string | null; footer?: ReactNode }) {
   const [shown, setShown] = useState(src);
   const [state, setState] = useState<"loading" | "ok" | "gone">("loading");
   if (state === "gone") return null;
@@ -438,11 +652,18 @@ function Banner({ src, href }: { src: string; href: string | null }) {
     </>
   );
   const box = "relative block h-[180px] overflow-hidden rounded-lg bg-line";
-  return href ? (
+  const banner = href ? (
     <a href={href} target="_blank" rel="noopener" className={box} aria-label="Photo source">
       {img}
     </a>
   ) : (
     <div className={box}>{img}</div>
+  );
+  if (!footer) return banner;
+  return (
+    <div className="flex flex-col">
+      {banner}
+      {footer}
+    </div>
   );
 }

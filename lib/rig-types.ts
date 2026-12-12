@@ -45,7 +45,19 @@ export type Rig = {
   status: Status;
   research_status: ResearchStatus;
   research_error: string | null;
+  research_started_at: string | null;
   created_at: string;
+};
+
+export type Origin = "ai" | "user";
+
+/** Where a card-face value came from (rig_field_meta). No row = typed by us before meta existed. */
+export type FieldMeta = {
+  rig_id: string;
+  field: string;
+  origin: Origin;
+  verified: boolean;
+  source_url: string | null;
 };
 
 export type Group = { id: string; list_id: string; name: string; position: number; created_at: string };
@@ -65,6 +77,9 @@ export type RigCriterion = {
   criterion_id: string;
   result: CriterionResult;
   note: string | null;
+  origin: Origin;
+  verified: boolean;
+  source_url: string | null;
 };
 
 export type RigDetail = {
@@ -74,6 +89,9 @@ export type RigDetail = {
   label: string;
   value: string;
   position: number;
+  origin: Origin;
+  verified: boolean;
+  source_url: string | null;
 };
 
 export type RigNote = {
@@ -90,4 +108,4 @@ export type Member = { user_id: string; display_name: string };
 export type RigGroupMap = Record<string, string>;
 
 export const RIG_COLUMNS =
-  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, photo_path, photo_source_url, master, verdict, tone, status, research_status, research_error, created_at";
+  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, photo_path, photo_source_url, master, verdict, tone, status, research_status, research_error, research_started_at, created_at";

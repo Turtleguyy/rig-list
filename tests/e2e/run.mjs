@@ -55,7 +55,20 @@ if (!skipBuild) {
 
 const port = Number(process.env.E2E_PORT) || (await freePort());
 const base = `http://localhost:${port}`;
-const server = spawn(next, ["start", "-p", String(port)], { cwd: root, stdio: ["ignore", "ignore", "pipe"], detached: true });
+// Quick add starts research. Real (paid) runs happen only when asked for:
+//   E2E_RESEARCH=1 npm run test:e2e -- research
+const serverEnv = { ...process.env, RESEARCH_OFF: process.env.E2E_RESEARCH === "1" ? "0" : "1" };
+const server = spawn(next, ["start", "-p", String(port)], {
+  cwd: root,
+  env: serverEnv,
+  stdio: ["ignore", "pipe", "pipe"],
+  detached: true,
+});
+// The research job's own log lines (timing, tokens, what it wrote) are shown.
+server.stdout.setEncoding("utf8");
+server.stdout.on("data", (chunk) => {
+  for (const line of chunk.split("\n")) if (line.startsWith("research ")) console.log(`[server] ${line}`);
+});
 // Anything the server logs as an error fails the run, even when every check
 // in the browser passed: a page can look right while the server is throwing.
 const serverErrors = [];

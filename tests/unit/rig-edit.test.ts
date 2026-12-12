@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffRigEdit, initialEditValues, quickAddFields, userFieldMeta, type EditValues } from "@/lib/rig-edit";
+import { diffRigEdit, editWrites, initialEditValues, quickAddFields, userFieldMeta, type EditValues } from "@/lib/rig-edit";
 import type { Rig } from "@/lib/rig-types";
 
 // Stored values that don't round-trip through the form's own cleanup:
@@ -34,6 +34,7 @@ const rig: Rig = {
   status: "New",
   research_status: "done",
   research_error: null,
+  research_started_at: null,
   created_at: "2026-01-01",
 };
 
@@ -125,5 +126,23 @@ describe("userFieldMeta", () => {
     expect(userFieldMeta("r", ["tour_urls"])).toEqual([
       { rig_id: "r", field: "tour_urls", origin: "user", verified: true, source_url: null },
     ]);
+  });
+});
+
+describe("editWrites", () => {
+  it("marks the fields ours before writing the values, so research can't take them in between", async () => {
+    const calls: string[] = [];
+    const chain = (table: string) => {
+      const q = {
+        upsert: () => (calls.push(`${table}:upsert`), Promise.resolve({ error: null })),
+        update: () => (calls.push(`${table}:update`), q),
+        eq: () => q,
+        select: () => Promise.resolve({ data: [{ id: "r" }], error: null }),
+      };
+      return q;
+    };
+    const db = { from: chain } as unknown as Parameters<typeof editWrites>[0];
+    for (const step of editWrites(db, "r", { make: "Ours" }, userFieldMeta("r", ["make"]))) await step();
+    expect(calls).toEqual(["rig_field_meta:upsert", "rigs:update"]);
   });
 });

@@ -231,7 +231,17 @@ describe("loadListData", () => {
     expect(data.groups.map((g) => g.id)).toEqual([groupTwo, groupTop]);
     expect(data.rigGroups).toEqual({ [rigId]: groupTop });
     expect(data.criteria).toEqual([expect.objectContaining({ id: criterion, kind: "nice" })]);
-    expect(data.rigCriteria).toEqual([{ rig_id: rigId, criterion_id: criterion, result: "yes", note: "Bunk room with a door" }]);
+    expect(data.rigCriteria).toEqual([
+      {
+        rig_id: rigId,
+        criterion_id: criterion,
+        result: "yes",
+        note: "Bunk room with a door",
+        origin: "user",
+        verified: true,
+        source_url: null,
+      },
+    ]);
     expect(data.notes.map((n) => n.body).sort()).toEqual(["B's", "second"]);
     expect(data.notes.every((n) => !("rigs" in n))).toBe(true);
     expect(data.members.map((m) => m.user_id).sort()).toEqual([A.id, B.id].sort());
