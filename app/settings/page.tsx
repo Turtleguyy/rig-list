@@ -42,7 +42,7 @@ async function Settings({ searchParams }: { searchParams: PageProps<"/settings">
       fetchAll<Row>("list_criteria", (after) => {
         let q = supabase
           .from("list_criteria")
-          .select("id, list_id, name, description, kind, position, created_at", exact)
+          .select("id, list_id, name, description, kind, position, revision, created_at", exact)
           .eq("list_id", id);
         if (after) q = q.gt("id", after.id as string);
         return q.order("id");

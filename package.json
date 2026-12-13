@@ -13,7 +13,8 @@
     "test:db": "vitest run tests/db",
     "test": "vitest run tests/unit",
     "test:e2e": "node --env-file-if-exists=.env.local tests/e2e/run.mjs",
-    "import:old": "node --env-file=.env.local --import tsx scripts/import-old.ts"
+    "import:old": "node --env-file=.env.local --import tsx scripts/import-old.ts",
+    "highlights:backfill": "node --env-file=.env.local --conditions=react-server --import tsx scripts/highlights-backfill.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",

@@ -43,7 +43,13 @@ const next = join(root, "node_modules", ".bin", "next");
 
 if (!skipBuild) {
   console.log("Building…");
-  const build = spawnSync(next, ["build"], { cwd: root, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+  // No product analytics from test runs: the browser bundle gets no key.
+  const build = spawnSync(next, ["build"], {
+    cwd: root,
+    env: { ...process.env, NEXT_PUBLIC_POSTHOG_KEY: "" },
+    stdio: ["ignore", "ignore", "pipe"],
+    encoding: "utf8",
+  });
   process.stderr.write(build.stderr ?? "");
   const buildErrors = errorLines(build.stderr ?? "");
   if (build.status !== 0 || buildErrors.length) {
@@ -57,7 +63,7 @@ const port = Number(process.env.E2E_PORT) || (await freePort());
 const base = `http://localhost:${port}`;
 // Quick add starts research. Real (paid) runs happen only when asked for:
 //   E2E_RESEARCH=1 npm run test:e2e -- research
-const serverEnv = { ...process.env, RESEARCH_OFF: process.env.E2E_RESEARCH === "1" ? "0" : "1" };
+const serverEnv = { ...process.env, RESEARCH_OFF: process.env.E2E_RESEARCH === "1" ? "0" : "1", ANALYTICS_OFF: "1" };
 const server = spawn(next, ["start", "-p", String(port)], {
   cwd: root,
   env: serverEnv,

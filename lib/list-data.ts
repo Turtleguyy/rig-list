@@ -6,6 +6,7 @@ import {
   type Criterion,
   type FieldMeta,
   type Group,
+  type Highlight,
   type Member,
   type Rig,
   type RigCriterion,
@@ -33,6 +34,8 @@ export type ListData = {
   measurements: Measurement[];
   /** Dictations not yet confirmed (any author; the card shows only yours). */
   drafts: MeasurementDraft[];
+  /** Facts pulled from notes, dismissed ones included (the card hides them). */
+  highlights: Highlight[];
   members: Member[];
   /** lists.default_loan, cleaned up */
   defaultLoan: LoanTerms;
@@ -80,7 +83,7 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       return q.order("id");
     });
 
-  const [list, prefs, rigs, groups, rigGroups, criteria, rigCriteria, details, fieldMeta, notes, members, measurements, drafts] = await Promise.all([
+  const [list, prefs, rigs, groups, rigGroups, criteria, rigCriteria, details, fieldMeta, notes, members, measurements, drafts, highlights] = await Promise.all([
     supabase.from("lists").select("id, name, context, default_loan").eq("id", listId).single(),
     // RLS shows only your own row, so this is at most one.
     supabase.from("user_list_prefs").select("down, apr, term_years, payoff_years, custom, version").eq("list_id", listId).maybeSingle(),
@@ -91,11 +94,11 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       if (after) q = q.gt("rig_id", after.rig_id as string); // one group per rig: rig_id is unique
       return q.order("rig_id");
     }),
-    allById("list_criteria", "id, list_id, name, description, kind, position, created_at", "list_id", listId),
+    allById("list_criteria", "id, list_id, name, description, kind, position, revision, created_at", "list_id", listId),
     fetchAll<Row>("rig_criteria", (after) => {
       let q = supabase
         .from("rig_criteria")
-        .select("rig_id, criterion_id, result, note, origin, verified, source_url, rigs!inner(list_id)", exact)
+        .select("rig_id, criterion_id, result, note, origin, verified, source_url, criterion_revision, rigs!inner(list_id)", exact)
         .eq("rigs.list_id", listId);
       if (after) q = q.or(afterPair("rig_id", "criterion_id", after));
       return q.order("rig_id").order("criterion_id");
@@ -135,6 +138,12 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       if (after) q = q.gt("id", after.id as string);
       return q.order("id");
     }),
+    allById(
+      "rig_highlights",
+      "id, rig_id, note_id, text, pinned, dismissed, created_at, rigs!inner(list_id)",
+      "rigs.list_id",
+      listId,
+    ),
   ]);
 
   const memberIds = members.map((m) => m.user_id as string);
@@ -199,6 +208,9 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
     notes: strip(notes) as RigNote[],
     measurements: (strip(measurements) as Measurement[]).map((m) => ({ ...m, value_in: Number(m.value_in) })),
     drafts: strip(drafts) as MeasurementDraft[],
+    highlights: (strip(highlights) as Highlight[]).sort(
+      (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+    ),
     members: profiles.map((p) => ({ user_id: p.id as string, display_name: (p.display_name as string) || "Member" })),
   };
 }

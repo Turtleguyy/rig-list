@@ -1,8 +1,9 @@
 # Rig List: build spec
 
-Read BRIEF.md first: that's the *why*, and this file is the *what*. `reference/` (gitignored) holds the old tracker (`index.html`) and its `HANDOFF.md`. Use them for behavior and look, but this spec wins where they differ. Build in the slices at the bottom, one session per slice, and stop at the end of each slice so I can review and commit.
+Read BRIEF.md first: that's the _why_, and this file is the _what_. `reference/` (gitignored) holds the old tracker (`index.html`) and its `HANDOFF.md`. Use them for behavior and look, but this spec wins where they differ. Build in the slices at the bottom, one session per slice, and stop at the end of each slice so I can review and commit.
 
 ## Stack
+
 - Next.js (App Router, latest), React, TypeScript (strict), Tailwind
 - Supabase: Auth (email magic link), Postgres, Row Level Security, Realtime. Use `@supabase/ssr` for the server and client helpers.
 - Claude API (`@anthropic-ai/sdk`) on the server only, with the API's web search tool for research. `ANTHROPIC_API_KEY` must never reach the browser.
@@ -11,14 +12,18 @@ Read BRIEF.md first: that's the *why*, and this file is the *what*. `reference/`
 - Keep it simple: no state library, no ORM, no UI kit unless a slice truly needs one.
 
 ## Public repo (non-negotiable)
+
 The GitHub repo is **public**. Nothing private ever goes in it:
+
 - `.gitignore` covers `import/`, `reference/` and `.env*` (except `.env.example`). `.vercelignore` covers the same, so CLI deploys don't upload them either.
 - No keys anywhere in tracked files. `.env.example` lists the names only.
 - No family data in code, tests, migrations or seed files: names, criteria text, list context, notes and rig data from the old tracker live only in the database and in `import/`. The import script (slice 3b) reads its seed criteria and context from a gitignored file under `import/`, not from constants in the script.
 - Before every commit, check the staged file list for any of the above.
 
 ## Environment variables
+
 See `.env.example`. `NEXT_PUBLIC_*` values reach the browser; everything else is server-only and must be read only from files that import `server-only`.
+
 - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: Supabase project URL and publishable (anon) key.
 - `SUPABASE_SECRET_KEY`: service-role key, for the import script and server jobs that run without a user session. Never in the browser.
 - `ANTHROPIC_API_KEY`: Claude API. Never in the browser.
@@ -27,7 +32,9 @@ See `.env.example`. `NEXT_PUBLIC_*` values reach the browser; everything else is
 - The Resend API key lives only in the Supabase dashboard's SMTP settings, not in the app.
 
 ## Mobile is the product (non-negotiable)
+
 Phones are the target and the default. Desktop is a nice-to-have that must not break the phone layout. Design every screen at **375px wide first**, then let it widen.
+
 - **Test on real phones:** iOS Safari first, plus a quick Android Chrome check. Device emulation in a desktop browser is not a substitute before calling a slice done.
 - **Tap targets ≥ 44×44 px**, with enough spacing that a thumb doesn't hit the neighbor. Primary actions sit within thumb reach (quick-add "+" bottom-right, sheets slide up from the bottom).
 - **Nothing depends on hover.** Anything the old tracker put in a tooltip becomes tappable.
@@ -41,6 +48,7 @@ Phones are the target and the default. Desktop is a nice-to-have that must not b
 - **Desktop (nice-to-have):** a centered column with a max width, or two card columns on wide screens. Nothing more.
 
 ## Data model
+
 All tables have `id uuid default gen_random_uuid()` and `created_at`, unless noted.
 
 - `profiles`: `id` = `auth.users.id`, `display_name`. Created by a trigger on sign-up.
@@ -60,6 +68,7 @@ All tables have `id uuid default gen_random_uuid()` and `created_at`, unless not
 - `user_list_prefs`: `user_id`, `list_id`, `down`, `apr`, `term_years`, `payoff_years` (0 = none). PK `(user_id, list_id)`. Seeded from `lists.default_loan`, with a "reset to list defaults" button.
 
 ### Access (RLS on every table)
+
 - Helper SQL functions: `is_list_member(list_id)` and `is_list_owner(list_id)`, `security definer`, `stable`, using `auth.uid()`.
 - Members can select and insert/update/delete rigs, groups, criteria, rig criteria results, details, notes and field meta in their lists. Notes are editable only by their author.
 - Only owners manage invites and members.
@@ -68,6 +77,7 @@ All tables have `id uuid default gen_random_uuid()` and `created_at`, unless not
 - **Required test:** a script that signs in as two users and proves user B cannot read or write user A's list until B accepts an invite, and can afterwards.
 
 ## Screens
+
 1. **Sign in**: email, magic link. Then: if the user has no list, create "Our rigs" and make them owner. If they arrived via `/invite/[token]`, accept the invite after sign-in and land on that list.
    - **Sign-up gate (for now):** a new account can only be created through an invite link, or with an email listed in the `ALLOWED_SIGNUP_EMAILS` env var. Anyone else sees "Rig List is invite-only for now." Everything else is already multi-tenant, so opening it up later means flipping `OPEN_SIGNUP=true`, not a rewrite.
    - **Enforced on the server, not just in the form:** a magic-link request creates the account by default, so hiding the form isn't enough. Use Supabase's **"before user created" auth hook** (a Postgres function), which rejects the sign-up unless one of these holds: the email is on the allow-list, the open-signup flag is on, or the sign-up metadata carries an `invite_token` that is valid (exists, not expired, not revoked). The sign-in page on `/invite/[token]` passes the token in `options.data.invite_token`. The allow-list and the open-signup flag reach the hook through a small server-only config table (or Vault), set from the env vars at deploy time, since Postgres can't read Vercel env vars. Existing users signing in are never blocked.
@@ -107,6 +117,7 @@ All tables have `id uuid default gen_random_uuid()` and `created_at`, unless not
    - Units are imperial only for now. `lib/units.ts` holds parse and format helpers, unit-tested (77 → 6′5″, "6'5\"" → 77, "6 5" → 77, "72.5" → 6′0.5″).
 
 ## Loan math (`lib/loan.ts`, pure functions, unit-tested)
+
 - principal = price − down. If ≤ 0: "pay cash, no loan".
 - monthly = P·r / (1 − (1+r)^−n), where r = APR/12/100 and n = years × 12. **If APR = 0, monthly = P/n** (don't divide by zero).
 - interest = monthly·n − P, computed with the unrounded monthly and rounded at the end.
@@ -118,6 +129,7 @@ All tables have `id uuid default gen_random_uuid()` and `created_at`, unless not
   - $66,995 at 0% → $308/mo, $0 interest; payoff $617/mo, saves $0
 
 ## AI research (`app/api/research/route.ts`)
+
 - `POST { rigId }`. Check that the caller is a member of the rig's list, using the user's session, before doing anything.
 - **Don't hold the phone's connection open:** the route checks access and the budget, sets the status, then returns `202` right away and does the work in `after()` (from `next/server`), with `maxDuration = 300`. The job must finish even if the user locks their phone or walks out of signal.
 - Set `research_status = 'running'` and `research_started_at = now()`, then call Claude (model `claude-sonnet-5-5`) with web search enabled and a cap on the number of searches (start at 8).
@@ -136,42 +148,49 @@ All tables have `id uuid default gen_random_uuid()` and `created_at`, unless not
 - **Research budget per list:** a `research_runs` table (`list_id`, `rig_id`, `started_at`, `input_tokens`, `output_tokens`, `searches`). The route refuses with a friendly message past `RESEARCH_DAILY_LIMIT_PER_LIST` (env var, default 40), counting runs in the last 24 h. This is cheap insurance now, and a requirement before open sign-up.
 
 ## Weak-signal behavior
+
 - Edits update the screen instantly. If a save fails, the change stays visible with a "Not saved · Retry" chip. Never fail silently.
 - (Stretch) Queue failed writes in localStorage and replay them when the connection comes back.
 - Offline viewing: see "Works with no signal" under "Mobile is the product" (slice 5b).
 
 ## Slices
-1. **Scaffold**: Next.js + TS + Tailwind in this folder (keep BRIEF.md, SPEC.md, `reference/` and `import/` where they are), `.gitignore` and `.vercelignore` covering `import/`, `reference/` and `.env*` *before* the first commit, `.env.example`, Supabase client helpers, env vars, a **public GitHub repo**, and a deployed hello-world on Vercel. Before the first commit, check the staged files for keys, `import/` or `reference/` files and family data, and list them for review. *Check: the URL loads on my phone.*
-2. **Schema + auth**: migrations for all tables (including `list_criteria` and `rig_criteria`), RLS, the helper functions, the profile trigger, the server-enforced sign-up gate with the invite exception, Resend SMTP (or the email + password fallback), magic-link sign-in, first-list bootstrap. *Check: the two-user RLS test script passes, and so do the sign-up gate tests (invitee allowed, bad token and unknown email refused).*
-3. **Rigs + groups + criteria**: summary header, quick add (without research yet), card layout including the criteria row, status, group select, the "Passed & sold" section, list settings for groups and "What matters to us". *Check: open it on my iPhone, walk through add, edit and grouping one-handed, and confirm no horizontal scroll and no zoom-on-focus.*
-3b. **Import the old tracker**: see the section below. *Check:* the row counts match.
-4. **Loan math + prefs**: `lib/loan.ts` with tests, loan controls, the assumptions line. *Check: the test cases above pass.*
-5. **Research**: the API route (returns immediately and works in `after()`), schema validation, field meta, the unverified/verify UI, the banner photo step, realtime updates, the 6-minute stale-job rule. *Check: research "2026 Grand Design Solitude 414LJMJ" and compare 5 fields by hand against the manufacturer page.*
-5b. **Measurements + offline**: tables, the measure sheet (dictation box, parse route, confirm list, manual fallback), the Measurements section with tape vs. spec, offline-safe drafts, plus the service worker (app shell) and the cached read-only list with the "Offline — showing saved copy" banner. *Check: load the list, turn on airplane mode, force-quit and reopen the app: the saved list shows with the banner. Then dictate 5 measurements still in airplane mode, turn it off, and confirm all 5 parse and save. `lib/units.ts` tests pass.* If time is short, ship the manual fallback first and add parsing after.
-6. **Invites + realtime**: invite links, the accept flow, live updates when the other person edits. *Check: time a fresh phone from opening the link to seeing the list (target < 60 s).*
+
+1. **Scaffold**: Next.js + TS + Tailwind in this folder (keep BRIEF.md, SPEC.md, `reference/` and `import/` where they are), `.gitignore` and `.vercelignore` covering `import/`, `reference/` and `.env*` _before_ the first commit, `.env.example`, Supabase client helpers, env vars, a **public GitHub repo**, and a deployed hello-world on Vercel. Before the first commit, check the staged files for keys, `import/` or `reference/` files and family data, and list them for review. _Check: the URL loads on my phone._
+2. **Schema + auth**: migrations for all tables (including `list_criteria` and `rig_criteria`), RLS, the helper functions, the profile trigger, the server-enforced sign-up gate with the invite exception, Resend SMTP (or the email + password fallback), magic-link sign-in, first-list bootstrap. _Check: the two-user RLS test script passes, and so do the sign-up gate tests (invitee allowed, bad token and unknown email refused)._
+3. **Rigs + groups + criteria**: summary header, quick add (without research yet), card layout including the criteria row, status, group select, the "Passed & sold" section, list settings for groups and "What matters to us". _Check: open it on my iPhone, walk through add, edit and grouping one-handed, and confirm no horizontal scroll and no zoom-on-focus._
+   3b. **Import the old tracker**: see the section below. _Check:_ the row counts match.
+4. **Loan math + prefs**: `lib/loan.ts` with tests, loan controls, the assumptions line. _Check: the test cases above pass._
+5. **Research**: the API route (returns immediately and works in `after()`), schema validation, field meta, the unverified/verify UI, the banner photo step, realtime updates, the 6-minute stale-job rule. _Check: research "2026 Grand Design Solitude 414LJMJ" and compare 5 fields by hand against the manufacturer page._
+   5b. **Measurements + offline**: tables, the measure sheet (dictation box, parse route, confirm list, manual fallback), the Measurements section with tape vs. spec, offline-safe drafts, plus the service worker (app shell) and the cached read-only list with the "Offline — showing saved copy" banner. _Check: load the list, turn on airplane mode, force-quit and reopen the app: the saved list shows with the banner. Then dictate 5 measurements still in airplane mode, turn it off, and confirm all 5 parse and save. `lib/units.ts` tests pass._ If time is short, ship the manual fallback first and add parsing after.
+6. **Invites + realtime**: invite links, the accept flow, live updates when the other person edits. _Check: time a fresh phone from opening the link to seeing the list (target < 60 s)._
 7. **Phone pass + deploy**: run the whole "Mobile is the product" checklist on a real iPhone and an Android phone (including throttled network and Add to Home Screen), plus empty states, loading states, the not-saved chip, `/code-review`, then deploy.
 
 ### Import the old tracker (slice 3b, after slice 3, before research)
+
 We exported the old tracker to `import/db-export.json` (129 rigs, 19 cities, as of Dec 6) plus `import/photos/`. **The whole `import/` folder is in `.gitignore`; never commit it.** **Get a fresh export before running the import,** since the live page has changed since Dec 6.
+
 - `scripts/import-old.ts`: reads the JSON and writes to one list with the Supabase service key (server-side script only, never shipped to the browser). Safe to re-run: upsert on the old doc id, stored in `rigs.legacy_id`.
 - Mapping: `shortlist` → the "Top list" group; `shortlist2 && !shortlist` → the "Two bedrooms" group. Create those two groups in that order. `details[]` lines ("Label: text") → `rig_details` under "Full specs"; `truck` → "Truck & payload"; `ac` → "A/C"; `slidesIn` → "Travel days · slides in"; `tour`/`tour2` → `tour_urls`; `tourFound`/`tourFound2` → `found_tour_urls`; `url`/`url2` → `listing_urls`; `master`, `verdict`, `tone`, `status` → same-named columns. Seed the list's `context` and criteria from a gitignored `import/seed.json` (written by hand from the criteria section of `reference/HANDOFF.md`): two musts, a kid's-room criterion (real bedroom with a door) and "Shared office" (a work space for two adults, ideally not shared with the kid's room). The seed file marks which criterion is the kid's room and which old `details` label holds the kid-room line. Then `kidRoom` → the kid's-room result (true = yes, false = no) with `kidSpace` as the note, and the old `details` line starting "Office:" → "Shared office" note with result `unknown` (we confirm those by hand). The old kid-room and "Office:" detail lines still go to Full specs as well. `notes` → one `rig_notes` row marked `imported = true` (add that column, with `author_id` nullable for imported rows), shown as "From the old tracker".
 - Values imported from the old tracker count as `origin = 'user', verified = true`. We curated them, so research must never overwrite them.
 - Photos: upload the 8 files in `import/photos/` to `rig-photos/<list_id>/<rig_id>.jpg`. Set `photo_path`, plus `photo_source_url` from `photoLink`, with `origin = 'user'`.
 - Dropped on purpose: `loftStar`, `top`, `destination`, `noBoth`, `prevGroup`, `prevShortlist`, `cityId`, `nextYear*`, `photoNote`, and `lat`/`lng`/`milesFrom*` (those come back with Cities).
-- *Check:* row counts match (129 rigs, 29 in Top list, 16 in Two bedrooms, 106 imported notes in the Dec 6 export; recount for the fresh one), and spot-check 5 cards side by side with the old page.
+- _Check:_ row counts match (129 rigs, 29 in Top list, 16 in Two bedrooms, 106 imported notes in the Dec 6 export; recount for the fresh one), and spot-check 5 cards side by side with the old page.
 - `import/` contains our family's private notes. Slice 1 adds `import/`, `reference/` and `.env*` to `.gitignore` before the first commit. The repo is **public** (see "Public repo"), so the seed criteria and context go in a gitignored file under `import/`, never in the script itself.
 
 ### Not building (on purpose)
+
 - The Dual suites tab, status/type filter pills, a sort menu, stars and price badges. The old tracker had them and we never used them.
 
 ### Later
+
 - **Cities**: a per-list table of candidate base cities (rent, jobs, nature, church, ocean distance, and a fit score), where you add a city by name and AI fills in the numbers (unverified until confirmed, same as rigs). The base city then drives first-year cost (rig cash + truck + tow fuel + 12 months of site rent) on each card. The base city is a **personal** setting (`user_list_prefs.base_city_id`) in the same control row as the loan numbers, and the card prints it with the other assumptions ("… · based in Boise"). Also useful as context for an "ask AI" feature. Seed it from the 19 cities in `import/db-export.json`.
 - Before open sign-up: decide how third-party photos are shown publicly (credit + link back, or link to the source instead of re-hosting).
 - **Open to everyone:** flip `OPEN_SIGNUP` (the real email sender, Resend, is already in place from slice 2), a list switcher for people in several lists, "delete my account and data," a short privacy page, and a first-run flow that asks "what matters to you?" before the first rig.
 - **Paid plans (decided direction, details TBD):** a **free tier** with a small number of AI-researched rigs, then a one-time **6-month hunt pass** (RV shopping lasts months, not years) with a generous research allowance. No subscription for now; revisit only if the product grows into life after the purchase. `research_runs` already meters the cost driver per list, so set the free allowance and the pass price from real usage data. Stripe Checkout + a `plans`/`entitlements` table checked by the research route. Don't build any of this before open sign-up. Move to Vercel Pro before charging anyone (Hobby is non-commercial).
 
 ### After Saturday (Tuesday slice)
+
 - Notes → highlights: a few seconds after a note stops changing, `claude-haiku-5-5` extracts short facts into a `rig_highlights` table (`note_id`, `text`, `pinned`, `dismissed`), shown on the card and linked back to the note.
 - **Measurements feed criteria**: the re-check reads tape measurements, so a criterion like "Kid's room" can cite them ("~ partial: 6′5″ wide by tape").
 - **Re-check against criteria**: when criteria change, a "Re-check rigs" button (one rig or the whole list) re-evaluates only the criteria results, verdict and tone from the details already stored, using `claude-haiku-5-5` with no web search (cheap). It never overwrites results with `origin = 'user'`, and new or changed criteria show "?" until re-checked.
-- PostHog: `signed_up`, `invite_created`, `invite_accepted`, `rig_added`, `research_done`/`research_failed`, `note_saved`, plus one feature flag around highlights.
+- PostHog: `signed_up`, `invite_created`, `invite_accepted`, `rig_added`, `research_done`/`research_failed`, `note_saved`.

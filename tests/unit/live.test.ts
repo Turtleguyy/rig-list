@@ -12,6 +12,7 @@ const screen: OnScreen = {
   notes: new Map([[pairKey("r1", "me"), { id: "n1", rig_id: "r1", author_id: "me", body: "mine", updated_at: "2026-12-12T10:00:00.000Z" }]]),
   details: new Map([["d1", { id: "d1", rig_id: "r1", value: "87 gal", origin: "ai", verified: false }]]),
   measurements: new Map([["m1", { id: "m1", rig_id: "r1", value_in: 30 }]]),
+  highlights: new Map([["h1", { id: "h1", rig_id: "r1", note_id: "n1", text: "Steep stairs", pinned: false, dismissed: false }]]),
   prefsVersion: 3,
   rowIds: new Set(["g1", "c1", "d1", "n1", "m1"]),
 };

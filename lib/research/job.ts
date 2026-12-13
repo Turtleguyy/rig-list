@@ -1,23 +1,28 @@
 import "server-only";
+import { TIMED_OUT } from "../research-status";
 // One research run, after the route has checked access and claimed it. Runs
 // with the secret key inside after(): the phone's request is already done.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { researchRig } from "./claude";
 import { buildPayload, photoCandidates } from "./payload";
 import { attachPhoto } from "./photo";
+import { capture } from "../analytics";
 
 /** Leaves room under the route's 300 s for writing the result and the photo. */
 export const RESEARCH_TIMEOUT_MS = 270_000;
 /** Everything, photo included, ends by then (from the job's start), short of the route's 300 s. */
 export const JOB_BUDGET_MS = 290_000;
 
-export type Claim = { runId: string; startedAt: string; listId: string };
+/** userId: who started the run (for product analytics only). */
+export type Claim = { runId: string; startedAt: string; listId: string; userId?: string };
 
 export async function runResearch(db: SupabaseClient, rigId: string, claim: Claim): Promise<void> {
   const t0 = Date.now();
+  const seconds = () => Math.round((Date.now() - t0) / 1000);
   const fail = async (error: string) => {
     const res = await db.rpc("fail_research", { p_rig_id: rigId, p_started_at: claim.startedAt, p_error: error });
     if (res.error) console.error(`research ${rigId}: couldn't record failure: ${res.error.message}`);
+    await capture("research_failed", claim.userId, { list_id: claim.listId, seconds: seconds(), timed_out: error === TIMED_OUT });
   };
 
   try {
@@ -85,6 +90,16 @@ export async function runResearch(db: SupabaseClient, rigId: string, claim: Clai
       return;
     }
 
+    await capture("research_done", claim.userId, {
+      list_id: claim.listId,
+      seconds: seconds(),
+      model: u.model,
+      searches: u.searches,
+      fetches: u.fetches,
+      input_tokens: u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens,
+      output_tokens: u.outputTokens,
+      criteria: r.criteria.length,
+    });
     await attachPhoto(db, { id: rigId, list_id: claim.listId }, photoCandidates(r), t0 + JOB_BUDGET_MS);
   } catch (err) {
     console.error(`research ${rigId}:`, err);

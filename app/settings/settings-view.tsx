@@ -97,6 +97,7 @@ export function SettingsView({ data }: { data: SettingsData }) {
         if (!current) return { error: null }; // deleted before it was saved
         const row: Partial<Group | Criterion> = { ...current };
         delete row.created_at; // the database sets it
+        if ("revision" in row) delete row.revision; // and owns this
         const { error } = await db().from(table).upsert(row, { onConflict: "id", ignoreDuplicates: true });
         if (!error) confirmed.current[table].set(id, current.position);
         return { error };
@@ -157,6 +158,7 @@ export function SettingsView({ data }: { data: SettingsData }) {
       description: "",
       kind,
       position: nextPosition(criteria),
+      revision: 1,
       created_at: new Date().toISOString(),
     };
     setCriteria([...criteria, criterion]);

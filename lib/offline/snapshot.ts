@@ -23,7 +23,9 @@ export function saveSnapshot(me: string, data: ListData) {
 export async function loadSnapshot(): Promise<OfflineSnapshot | null> {
   const s = await kv.get<OfflineSnapshot>(KEY);
   // An older shape (after an update) is ignored rather than misread.
-  return s && s.v === VERSION && s.data && typeof s.me === "string" ? s : null;
+  if (!(s && s.v === VERSION && s.data && typeof s.me === "string")) return null;
+  // Copies saved before highlights existed are still good: they just have none.
+  return { ...s, data: { ...s.data, highlights: s.data.highlights ?? [] } };
 }
 
 export function clearSnapshot() {

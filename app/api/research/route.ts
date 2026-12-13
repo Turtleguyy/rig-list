@@ -5,15 +5,12 @@ import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { runResearch } from "@/lib/research/job";
+import { dailyLimit as limitFor } from "@/lib/ai-budget";
+
+const dailyLimit = () => limitFor("research");
 
 export const maxDuration = 300;
 
-const DEFAULT_DAILY_LIMIT = 40;
-
-function dailyLimit(): number {
-  const n = Number(process.env.RESEARCH_DAILY_LIMIT_PER_LIST);
-  return Number.isInteger(n) && n > 0 ? n : DEFAULT_DAILY_LIMIT;
-}
 
 const json = (status: number, body: Record<string, unknown>) => Response.json(body, { status });
 
@@ -57,6 +54,8 @@ export async function POST(request: Request) {
   const c = claim.data as { ok: boolean; reason?: string; run_id?: string; started_at?: string; list_id?: string };
   if (!c.ok) {
     if (c.reason === "running") return json(409, { error: "Already researching this rig." });
+    // Not 409: the phone reads that as "research is running" and would show it.
+    if (c.reason === "rechecking") return json(423, { error: "This rig is being re-checked. Try again in a minute." });
     if (c.reason === "budget") {
       // The limit is a rolling 24 hours (claim_research counts runs since then).
       const error = `Your list has used its ${dailyLimit()} research runs in the last 24 hours. Try again later.`;
@@ -65,6 +64,7 @@ export async function POST(request: Request) {
     return json(404, { error: "That rig isn't in your list." });
   }
 
-  after(() => runResearch(db, rigId, { runId: c.run_id!, startedAt: c.started_at!, listId: c.list_id! }));
+  const userId = auth.claims.sub;
+  after(() => runResearch(db, rigId, { runId: c.run_id!, startedAt: c.started_at!, listId: c.list_id!, userId }));
   return json(202, { status: "running", startedAt: c.started_at });
 }

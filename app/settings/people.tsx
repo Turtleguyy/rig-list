@@ -1,5 +1,6 @@
 "use client";
 
+import { capture } from "@/lib/analytics";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { db } from "@/lib/supabase/client";
 import { expectRow, useSaves } from "@/app/_ui/saves";
@@ -70,6 +71,7 @@ export function People({
     setCreating(false);
     if (error || !data) return setError(`Couldn't make a link: ${error?.message ?? "no answer"}. Try again.`);
     setInvites((prev) => [data as Invite, ...prev]);
+    void capture("invite_created", me, { list_id: listId });
   }
 
   async function revoke(invite: Invite) {

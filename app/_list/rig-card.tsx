@@ -8,6 +8,7 @@ import {
   type CriterionResult,
   type FieldMeta,
   type Group,
+  type Highlight,
   type Member,
   type Rig,
   type RigCriterion,
@@ -25,6 +26,8 @@ import { MARKS } from "./marks";
 import type { RigPatch } from "@/lib/rig-edit";
 import { assumptionsLine, computeLoan, type LoanTerms } from "@/lib/loan";
 import { researchView } from "@/lib/research-status";
+import { answerView, needsRecheck, recheckView } from "@/lib/recheck/rules";
+import { Highlights } from "./highlights";
 import { AiValue, DetailSheet, SourceSheet, UnverifiedTag, type SourceItem } from "./sources";
 import { MeasureSheet, type MeasureActions } from "./measure-sheet";
 import {
@@ -53,6 +56,9 @@ export type RigActions = MeasureActions & {
   saveDetail(detail: RigDetail, value: string | null): void;
   removePhoto(rigId: string): void;
   deleteMeasurement(m: Measurement): void;
+  /** Judge the rig against the criteria again from what's stored (no web search). */
+  recheck(rigId: string): void;
+  setHighlight(h: Highlight, patch: Partial<Pick<Highlight, "pinned" | "dismissed">>): void;
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -113,6 +119,7 @@ export function RigCard({
   drafts,
   offline,
   queued,
+  highlights,
 }: {
   rig: Rig;
   flash: boolean;
@@ -137,6 +144,8 @@ export function RigCard({
   offline: boolean;
   /** Added on this phone and not on the server yet. */
   queued: boolean;
+  /** Every highlight in the list (the card picks its own). */
+  highlights: Highlight[];
 }) {
   const [criterionOpen, setCriterionOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -158,6 +167,7 @@ export function RigCard({
     source_url: meta.get(f)?.source_url ?? null,
   }));
   const research = researchView(rig, now);
+  const recheckState = recheckView(rig, now);
   const rigMeasurements = measurements.filter((m) => m.rig_id === rig.id);
   const myDrafts = drafts.filter((d) => d.rig_id === rig.id);
   const toReview = reviewLabel(myDrafts);
@@ -173,6 +183,9 @@ export function RigCard({
   const otherNotes = rigNotes.filter((n) => n.author_id !== me);
   const nameOf = (id: string | null) =>
     id === null ? "From the old tracker" : (members.find((m) => m.user_id === id)?.display_name ?? "Former member");
+  const rigHighlights = highlights.filter((h) => h.rig_id === rig.id);
+  // A criterion with no answer, or the AI's answer to an older version of it.
+  const stale = needsRecheck(rig, criteria, results, mine.length > 0 || rigMeasurements.length > 0);
 
   // [label, value, the field it comes from]
   const specs: [string, string, string][] = [];
@@ -332,8 +345,8 @@ export function RigCard({
       {criteria.length ? (
         <ul className="flex flex-col" aria-label="What matters to us">
           {criteria.map((c) => {
-            const rc = results.get(c.id);
-            const result = rc?.result ?? "unknown";
+            const view = answerView(c, results.get(c.id));
+            const result = view.result;
             const loud = c.kind === "must" && result === "no";
             return (
               <li key={c.id}>
@@ -351,8 +364,10 @@ export function RigCard({
                     <span className="sr-only">{MARKS[result].label}: </span>
                     <span className={c.kind === "must" ? "font-semibold" : ""}>{c.name}</span>
                     {loud ? <span className="ml-1 text-xs tracking-wide uppercase">· fails a must</span> : null}
-                    {rc?.note ? <span className={loud ? "" : "text-muted"}> — {rc.note}</span> : null}
-                    {rc?.origin === "ai" && !rc.verified ? <UnverifiedTag /> : null}
+                    {view.note ? (
+                      <span className={loud ? "" : view.stale ? "text-muted italic" : "text-muted"}> — {view.note}</span>
+                    ) : null}
+                    {view.unverified ? <UnverifiedTag /> : null}
                   </span>
                 </button>
               </li>
@@ -360,6 +375,53 @@ export function RigCard({
           })}
         </ul>
       ) : null}
+
+      {criteria.length && !queued ? (
+        recheckState.kind === "busy" ? (
+          <p className="-mt-2 flex min-h-11 items-center gap-2 px-2 text-sm text-muted">
+            <span className="h-2 w-2 rounded-full bg-accent motion-safe:animate-pulse" aria-hidden="true" />
+            Re-checking against what matters…
+          </p>
+        ) : recheckState.kind === "failed" ? (
+          <div role="alert" className="-mt-2 flex items-center gap-3 px-2 text-sm text-bad">
+            <p className="min-w-0 flex-1">Re-check failed: {recheckState.error}</p>
+            <button
+              type="button"
+              disabled={offline}
+              onClick={() => actions.recheck(rig.id)}
+              className="inline-flex h-11 shrink-0 items-center rounded-lg border border-bad px-3 font-semibold disabled:opacity-60"
+            >
+              Retry
+            </button>
+          </div>
+        ) : stale && !offline ? (
+          <button
+            type="button"
+            onClick={() => actions.recheck(rig.id)}
+            className="-mt-2 inline-flex min-h-11 items-center self-start px-2 text-sm font-medium text-accent"
+          >
+            ↻ Re-check this rig
+          </button>
+        ) : null
+      ) : null}
+
+      <Highlights
+        highlights={rigHighlights}
+        noteFor={(h) => {
+          const n = rigNotes.find((x) => x.id === h.note_id);
+          if (!n) return null;
+          const author = n.author_id === me ? "your note" : n.author_id === null ? "the old tracker's note" : `${nameOf(n.author_id)}'s note`;
+          return { author, body: n.body };
+        }}
+        offline={offline}
+        onChange={actions.setHighlight}
+        onOpenNotes={() => {
+          const el = document.getElementById(`notes-${rig.id}`) as HTMLDetailsElement | null;
+          if (!el) return;
+          el.open = true;
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }}
+      />
 
       {specs.length ? (
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm sm:grid-cols-3">
@@ -418,6 +480,7 @@ export function RigCard({
             />
           </Fold>
           <Fold
+            id={`notes-${rig.id}`}
             title="Notes"
             peek={rigNotes.length ? (myNote ?? rigNotes[0]).body : "Add yours"}
           >
@@ -531,8 +594,21 @@ export function RigCard({
 
       <CriterionSheet
         criterion={activeCriterion}
-        current={activeCriterion ? (results.get(activeCriterion.id) ?? null) : null}
+        // An answer to an older version of the criterion isn't offered as the answer.
+        current={
+          activeCriterion && !answerView(activeCriterion, results.get(activeCriterion.id)).stale
+            ? (results.get(activeCriterion.id) ?? null)
+            : null
+        }
         onClose={() => setCriterionOpen(null)}
+        onRecheck={
+          offline || queued || recheckState.kind === "busy"
+            ? undefined
+            : () => {
+                actions.recheck(rig.id);
+                setCriterionOpen(null);
+              }
+        }
         onSave={(result, note) => {
           if (activeCriterion) actions.setCriterion(rig.id, activeCriterion.id, result, note);
           setCriterionOpen(null);
@@ -676,9 +752,9 @@ function Verdict({
   );
 }
 
-function Fold({ title, peek, children }: { title: string; peek: string; children: ReactNode }) {
+function Fold({ id, title, peek, children }: { id?: string; title: string; peek: string; children: ReactNode }) {
   return (
-    <details className="group">
+    <details id={id} className="group scroll-mt-4">
       <summary className="flex min-h-11 cursor-pointer items-center gap-2 py-2 text-sm">
         <span aria-hidden="true" className="text-muted transition-transform group-open:rotate-90">
           ›

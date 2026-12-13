@@ -34,6 +34,9 @@ const rig: Rig = {
   status: "New",
   research_status: "done",
   research_error: null,
+        recheck_status: null,
+        recheck_error: null,
+        recheck_started_at: null,
   research_started_at: null,
   created_at: "2026-01-01",
 };

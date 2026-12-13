@@ -13,6 +13,7 @@ export function CriterionSheet({
   onClose,
   onSave,
   onConfirm,
+  onRecheck,
 }: {
   criterion: Criterion | null;
   current: RigCriterion | null;
@@ -20,11 +21,26 @@ export function CriterionSheet({
   onSave: (result: CriterionResult, note: string | null) => void;
   /** The AI's answer is right as it stands. */
   onConfirm: () => void;
+  /** Re-check every AI answer on this rig (left out when it can't run now). */
+  onRecheck?: () => void;
 }) {
   return (
     <Sheet open={criterion !== null} onClose={onClose} title={criterion?.name ?? ""}>
       {criterion ? (
-        <CriterionForm key={criterion.id} criterion={criterion} current={current} onSave={onSave} onConfirm={onConfirm} />
+        <>
+          <CriterionForm key={criterion.id} criterion={criterion} current={current} onSave={onSave} onConfirm={onConfirm} />
+          {onRecheck ? (
+            <div className="mt-4 flex flex-col gap-1 border-t border-line pt-3">
+              <button type="button" onClick={onRecheck} className={buttonClass("secondary")}>
+                ↻ Re-check this rig
+              </button>
+              <p className="text-xs text-muted">
+                The AI judges every criterion again from the card, its details, your tape measurements and notes. Your own
+                answers stay.
+              </p>
+            </div>
+          ) : null}
+        </>
       ) : null}
     </Sheet>
   );

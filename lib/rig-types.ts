@@ -46,6 +46,10 @@ export type Rig = {
   research_status: ResearchStatus;
   research_error: string | null;
   research_started_at: string | null;
+  /** The re-check job (server-only, like research_*). */
+  recheck_status: "running" | "failed" | null;
+  recheck_error: string | null;
+  recheck_started_at: string | null;
   created_at: string;
 };
 
@@ -69,6 +73,8 @@ export type Criterion = {
   description: string;
   kind: "must" | "nice";
   position: number;
+  /** Goes up when the name, description or kind changes (not the position). */
+  revision: number;
   created_at: string;
 };
 
@@ -80,6 +86,8 @@ export type RigCriterion = {
   origin: Origin;
   verified: boolean;
   source_url: string | null;
+  /** The criterion's revision this answer was given against (stamped by the database). */
+  criterion_revision?: number | null;
 };
 
 export type RigDetail = {
@@ -102,10 +110,21 @@ export type RigNote = {
   updated_at: string;
 };
 
+/** A short fact the AI pulled from a note (rig_highlights). Members pin or dismiss it. */
+export type Highlight = {
+  id: string;
+  rig_id: string;
+  note_id: string;
+  text: string;
+  pinned: boolean;
+  dismissed: boolean;
+  created_at: string;
+};
+
 export type Member = { user_id: string; display_name: string };
 
 /** rig id → group id */
 export type RigGroupMap = Record<string, string>;
 
 export const RIG_COLUMNS =
-  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, photo_path, photo_source_url, master, verdict, tone, status, research_status, research_error, research_started_at, created_at";
+  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, photo_path, photo_source_url, master, verdict, tone, status, research_status, research_error, research_started_at, recheck_status, recheck_error, recheck_started_at, created_at";

@@ -15,7 +15,7 @@ import {
 import { useOffline } from "next/offline";
 import { db } from "@/lib/supabase/client";
 import type { ListData } from "@/lib/list-data";
-import type { CriterionResult, FieldMeta, Rig, RigCriterion, RigDetail, RigNote, Status } from "@/lib/rig-types";
+import type { CriterionResult, FieldMeta, Highlight, Rig, RigCriterion, RigDetail, RigNote, Status } from "@/lib/rig-types";
 import { buildSections, orderGroups, summarize } from "@/lib/sections";
 import { extractYear, findDuplicate, rigTitle } from "@/lib/rig-name";
 import { formatShortMoney } from "@/lib/format";
@@ -50,6 +50,10 @@ import {
 } from "@/lib/offline/outbox";
 import { saveSnapshot } from "@/lib/offline/snapshot";
 import { OfflineBanner } from "./offline-banner";
+import { RecheckBanner } from "./recheck-banner";
+import { capture } from "@/lib/analytics";
+import { startRecheck } from "@/lib/recheck-client";
+import { recheckView } from "@/lib/recheck/rules";
 import { MAX_SKIPPED_READS, mayPredateWrite } from "@/lib/stale-read";
 import { LIST_FILTER, LIVE_TABLES, concernsList, pairKey, type Change, type OnScreen } from "@/lib/live";
 
@@ -102,6 +106,41 @@ function withStartFailures(rigs: Rig[]): Rig[] {
   });
 }
 
+/**
+ * Pin and dismiss changes not yet saved, for the life of the tab like the
+ * save store: a list view built from fresh data lays them back over it.
+ */
+const highlightEdits = new Map<string, Partial<Pick<Highlight, "pinned" | "dismissed">>>();
+
+function withHighlightEdits(rows: Highlight[]): Highlight[] {
+  if (highlightEdits.size === 0) return rows;
+  return rows.map((h) => (highlightEdits.has(h.id) ? { ...h, ...highlightEdits.get(h.id) } : h));
+}
+
+/** How long a saved note must stay unchanged before the AI reads it. */
+const HIGHLIGHTS_AFTER_MS = 4000;
+const highlightTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Your note on a rig just saved: pull its highlights once it stops changing
+ * (another save within the wait starts it over). Best-effort: a lost request
+ * just means the next save tries again.
+ */
+function scheduleHighlights(rigId: string) {
+  clearTimeout(highlightTimers.get(rigId));
+  highlightTimers.set(
+    rigId,
+    setTimeout(() => {
+      highlightTimers.delete(rigId);
+      void fetch("/api/highlights", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ rigId }),
+      }).catch(() => {});
+    }, HIGHLIGHTS_AFTER_MS),
+  );
+}
+
 /** The mounted view's setter per user and list, so a write that lands later reaches it. */
 const loanSetters = new Map<string, Dispatch<SetStateAction<LoanSync>>>();
 
@@ -151,6 +190,7 @@ export function ListView({
   const [notes, setNotes] = useState(queuedStart.notes);
   const [measurements, setMeasurements] = useState<Measurement[]>(queuedStart.measurements);
   const [drafts, setDrafts] = useState<MeasurementDraft[]>(queuedStart.drafts);
+  const [highlights, setHighlights] = useState(() => withHighlightEdits(data.highlights));
   const queuedItems = useSyncExternalStore(outbox.subscribe, outbox.items, () => NO_ITEMS);
   const myQueue = useMemo(
     () => queuedItems.filter((i) => i.userId === me && i.listId === list.id),
@@ -220,6 +260,7 @@ export function ListView({
       setNotes(queued.notes);
       setMeasurements(queued.measurements);
       setDrafts(queued.drafts);
+      setHighlights(withHighlightEdits(data.highlights));
       setLoanSync(mergeFreshPrefs(loanSync, data.prefs, loanBusy));
     }
   }
@@ -262,6 +303,7 @@ export function ListView({
       notes: new Map(notes.map((n) => [pairKey(n.rig_id, n.author_id), n])),
       details: new Map(details.map((d) => [d.id, d])),
       measurements: new Map(measurements.map((m) => [m.id, m])),
+      highlights: new Map(highlights.map((h) => [h.id, h])),
       prefsVersion: loanSync.since,
       rowIds: new Set([
         ...groups.map((g) => g.id),
@@ -269,9 +311,10 @@ export function ListView({
         ...details.map((d) => d.id),
         ...notes.map((n) => n.id),
         ...measurements.map((m) => m.id),
+        ...highlights.map((h) => h.id),
       ]),
     };
-  }, [rigs, rigCriteria, rigGroups, fieldMeta, list.id, members, groups, criteria, details, notes, measurements, loanSync.since]);
+  }, [rigs, rigCriteria, rigGroups, fieldMeta, list.id, members, groups, criteria, details, notes, measurements, highlights, loanSync.since]);
   const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const firstAsked = useRef(0);
   const refresh = useCallback(() => {
@@ -291,10 +334,16 @@ export function ListView({
     if (reread) refresh();
   }, [reread, refresh]);
 
+  // Shown before: the view was kept while another page was open (Settings,
+  // then Back), with its live updates off. Changes made meanwhile (a criterion
+  // edited, so answers need a re-check) weren't heard: re-read on rejoining.
+  const shownBefore = useRef(false);
   useEffect(() => {
     if (!live) return;
     const supabase = db();
     let stopped = false;
+    const reshown = shownBefore.current;
+    shownBefore.current = true;
     // One channel per table (all on one socket): if one table can't be
     // joined, the others still bring their changes.
     const channels = LIVE_TABLES.map((table) =>
@@ -321,8 +370,9 @@ export function ListView({
           channel.subscribe((status, err) => {
             if (status === "CHANNEL_ERROR") console.warn(`Live updates (${channel.topic}):`, err?.message ?? status);
             if (status !== "SUBSCRIBED") return;
-            // Rejoined after the socket dropped: changes made meanwhile were missed.
-            if (joinedBefore) refresh();
+            // Rejoined after the socket dropped, or after the view was away:
+            // changes made meanwhile were missed. (refresh() runs once for many.)
+            if (joinedBefore || reshown) refresh();
             joinedBefore = true;
           });
         }
@@ -351,7 +401,8 @@ export function ListView({
   // Times are on the server's clock (lib/server-clock.ts).
   // The first render uses the server's read time, as the server's HTML did.
   const [now, setNow] = useState(data.readAt);
-  const researching = rigs.some((r) => awaitingResearch(r, now));
+  // Research or a re-check on its way: keep the clock and the slow poll going.
+  const researching = rigs.some((r) => awaitingResearch(r, now) || recheckView(r, now).kind === "busy");
   useEffect(() => {
     void syncServerClock().then(() => setNow(serverNow()));
   }, []);
@@ -437,6 +488,36 @@ export function ListView({
     [rigs, patchRig],
   );
 
+  /**
+   * Re-checks rigs against the criteria (one, or all that need it). The
+   * cards show it at once; realtime brings each rig's answers as it lands.
+   */
+  const recheck = useCallback(
+    async (rigIds: string[]) => {
+      if (!rigIds.length) return;
+      const at = new Date(serverNow()).toISOString();
+      const ids = new Set(rigIds);
+      setRigs((prev) =>
+        prev.map((r) => (ids.has(r.id) ? { ...r, recheck_status: "running", recheck_error: null, recheck_started_at: at } : r)),
+      );
+      const outcome = await startRecheck(rigIds);
+      if (outcome.ok) {
+        if (outcome.overBudget) say(`Re-checking ${outcome.claimed}. The other ${outcome.overBudget} wait for tomorrow (daily limit).`);
+        // Some weren't started (over budget, being researched, gone): they go
+        // back to what the server says.
+        if (outcome.claimedIds.length < rigIds.length) refresh();
+        return;
+      }
+      if (outcome.status === 409) return refresh(); // already being checked (by someone else): show theirs
+      setRigs((prev) =>
+        prev.map((r) =>
+          ids.has(r.id) && r.recheck_started_at === at ? { ...r, recheck_status: "failed", recheck_error: outcome.error } : r,
+        ),
+      );
+    },
+    [say, refresh],
+  );
+
   const snapshotRef = useRef(snapshot);
   const researchRef = useRef(research);
   const draftsRef = useRef(drafts);
@@ -510,6 +591,14 @@ export function ListView({
                 .from("rig_notes")
                 .upsert({ rig_id: rigId, author_id: me, body: item.body }, { onConflict: "rig_id,author_id" })
             : db().from("rig_notes").delete().eq("rig_id", rigId).eq("author_id", me);
+        // A cleared note takes its highlights with it (cascade); a written one
+        // gets them pulled once it stops changing.
+        if (item.body) {
+          after = () => {
+            scheduleHighlights(rigId);
+            void capture("note_saved", me, { list_id: list.id });
+          };
+        }
       } else if (item.kind === "draft") {
         const d = item.draft;
         key = `${rigId}:draft:${d.id}`;
@@ -562,7 +651,7 @@ export function ListView({
     for (const d of draftsRef.current) {
       if (d.author_id === me && d.status === "pending" && !queuedDrafts.has(d.id)) void parseDraft(d.id);
     }
-  }, [live, me, save, parseDraft]);
+  }, [live, me, save, parseDraft, list.id]);
 
   /** On this phone first (it survives a force-quit), then sent if there's signal. */
   const queue = useCallback(
@@ -788,6 +877,26 @@ export function ListView({
         void research(rigId);
       },
 
+      recheck(rigId: string) {
+        void recheck([rigId]);
+      },
+
+      setHighlight(h: Highlight, patch: Partial<Pick<Highlight, "pinned" | "dismissed">>) {
+        highlightEdits.set(h.id, { ...highlightEdits.get(h.id), ...patch });
+        setHighlights((prev) => prev.map((x) => (x.id === h.id ? { ...x, ...patch } : x)));
+        void save(
+          `${h.rig_id}:highlight:${h.id}`,
+          async () => {
+            const all = highlightEdits.get(h.id) ?? patch;
+            const outcome = await expectRow(db().from("rig_highlights").update(all).eq("id", h.id).select("id"));
+            // Saved, unless a newer change came in meanwhile (it saves itself).
+            if (!outcome.error && highlightEdits.get(h.id) === all) highlightEdits.delete(h.id);
+            return outcome;
+          },
+          h.rig_id,
+        );
+      },
+
       /**
        * "Looks right": the AI's values become ours (origin 'user', verified),
        * keeping their source link, so research never replaces them.
@@ -868,7 +977,7 @@ export function ListView({
         return null;
       },
     }),
-    [save, enqueue, discard, patchRig, editRig, research, markOurs, list.id, notes, me, queue, parseDraft, say],
+    [save, enqueue, discard, patchRig, editRig, research, recheck, markOurs, list.id, notes, me, queue, parseDraft, say],
   );
 
   // Every change writes the whole row. Reset (null) writes custom = false, so
@@ -920,12 +1029,13 @@ export function ListView({
         notes,
         measurements,
         drafts,
+        highlights,
         prefs: { prefs: loanSync.prefs, version: data.prefs.version },
         readAt: serverNow(),
       });
     }, 1000);
     return () => clearTimeout(timer);
-  }, [live, me, data, rigs, rigGroups, rigCriteria, details, fieldMeta, notes, measurements, drafts, loanSync.prefs]);
+  }, [live, me, data, rigs, rigGroups, rigCriteria, details, fieldMeta, notes, measurements, drafts, highlights, loanSync.prefs]);
 
   const addRig = useCallback(
     (input: QuickAddInput) => {
@@ -986,6 +1096,9 @@ export function ListView({
         tone: null,
         status: "New",
         research_error: null,
+        recheck_status: null,
+        recheck_error: null,
+        recheck_started_at: null,
         research_started_at: null,
         created_at: new Date(serverNow()).toISOString(), // the server sets its own; this is close
         ...row,
@@ -996,6 +1109,12 @@ export function ListView({
       const meta = userFieldMeta(id, quickAddFields(input));
       void queue({ kind: "rig", key: outboxKey.rig(id), row, meta, rig, userId: me, listId: list.id });
       reveal(id, "ungrouped");
+      void capture("rig_added", me, {
+        list_id: list.id,
+        has_tour: !!input.tourUrl,
+        has_price: input.price !== null,
+        offline: offlineRef.current,
+      });
     },
     [rigs, list.id, editRig, say, reveal, queue, me],
   );
@@ -1020,6 +1139,8 @@ export function ListView({
       removePhoto: blocked,
       deleteMeasurement: blocked,
       retryParse: blocked,
+      recheck: blocked,
+      setHighlight: blocked,
       deleteRig: async () => message,
     };
   }, [offline, actions, say]);
@@ -1084,6 +1205,18 @@ export function ListView({
         </Link>
       ) : null}
 
+      <RecheckBanner
+        rigs={rigs}
+        criteria={criteria}
+        rigCriteria={rigCriteria}
+        details={details}
+        measurements={measurements}
+        now={now}
+        offline={offline}
+        unsaved={queuedRigIds}
+        onRecheck={(ids) => void recheck(ids)}
+      />
+
       {sections.map((section) => {
         const expanded = isOpen(section.key);
         if (section.kind === "closed" && section.rigs.length === 0) return null;
@@ -1128,6 +1261,7 @@ export function ListView({
                     drafts={myDrafts}
                     offline={offline}
                     queued={queuedRigIds.has(rig.id)}
+                    highlights={highlights}
                   />
                 ))
               ) : (

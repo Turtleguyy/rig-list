@@ -240,6 +240,7 @@ describe("loadListData", () => {
         origin: "user",
         verified: true,
         source_url: null,
+        criterion_revision: expect.any(Number),
       },
     ]);
     expect(data.notes.map((n) => n.body).sort()).toEqual(["B's", "second"]);

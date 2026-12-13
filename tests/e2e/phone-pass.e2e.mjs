@@ -134,6 +134,7 @@ async function passOne(h, browser, options, setup, { user, invite }) {
     ["criterion", () => dense.getByRole("button", { name: /Second bedroom/ }).click()],
     ["source", () => dense.getByRole("button", { name: /\$74,995/ }).click()],
     ["detail", () => dense.getByRole("button", { name: /Fresh 87 gal/ }).first().click()],
+    ["highlight", () => dense.getByRole("list", { name: "From our notes" }).getByRole("button", { name: /Soft spot/ }).click()],
   ];
   for (const [name, open] of sheets) {
     await open();
@@ -432,6 +433,35 @@ async function seed(h, listId, userId) {
       { rig_id: dense, author_id: userId, body: "Stairs to the loft are steep." },
     ], { defaultToNull: false }),
     "notes",
+  );
+  // Highlights pulled from the old tracker's note, worst case: long, a long
+  // unbroken word, one pinned, more than fit.
+  const imported = need(
+    await admin.from("rig_notes").select("id, body").eq("rig_id", dense).is("author_id", null).single(),
+    "imported note",
+  );
+  need(
+    await admin.rpc("apply_highlights", {
+      p_note_id: imported.id,
+      p_body: imported.body,
+      p_texts: [
+        `Dealer's listing ${LONG_WORD}`,
+        "Soft spot in the floor by the entry door; the dealer says it's the subfloor and they'd fix it before delivery",
+        "Stairs to the loft are steep",
+        "Awning motor is loud",
+      ],
+    }),
+    "highlights",
+  );
+  need(
+    await admin.from("rig_highlights").update({ pinned: true }).eq("note_id", imported.id).eq("text", "Awning motor is loud"),
+    "pin",
+  );
+  // The office criterion is reworded after the AI answered it: the card shows
+  // "?", the re-check button and the banner.
+  need(
+    await admin.from("list_criteria").update({ description: "A second work surface, not the dinette" }).eq("id", office.id),
+    "reword",
   );
 }
 

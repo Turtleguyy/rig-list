@@ -22,6 +22,7 @@ export const LIVE_TABLES = [
   "rig_field_meta",
   "rig_notes",
   "rig_measurements",
+  "rig_highlights",
   "user_list_prefs",
 ] as const;
 
@@ -60,9 +61,10 @@ export type OnScreen = {
   notes: ReadonlyMap<string, Row>;
   details: ReadonlyMap<string, Row>;
   measurements: ReadonlyMap<string, Row>;
+  highlights: ReadonlyMap<string, Row>;
   /** Your loan numbers' newest version written or seen here. */
   prefsVersion: number;
-  /** Ids of rows whose deletes carry only `id`: groups, criteria, details, notes, measurements. */
+  /** Ids of rows whose deletes carry only `id`: groups, criteria, details, notes, measurements, highlights. */
   rowIds: ReadonlySet<string>;
 };
 
@@ -144,6 +146,9 @@ export function concernsList(change: Change, screen: OnScreen): boolean {
     case "rig_measurements":
       if (del) return !!id && screen.rowIds.has(id);
       return onRig && !matchesScreen(row, screen.measurements.get(id ?? ""));
+    case "rig_highlights":
+      if (del) return !!id && screen.rowIds.has(id);
+      return onRig && !matchesScreen(row, screen.highlights.get(id ?? ""));
     default:
       return false;
   }
