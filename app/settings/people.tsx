@@ -118,7 +118,7 @@ export function People({
       <ul className="flex flex-col divide-y divide-line" aria-label="In this list">
         {people.map((p) => (
           <li key={p.user_id} className="flex min-h-11 items-center gap-2 py-1">
-            <span className="min-w-0 flex-1 break-words">
+            <span className="min-w-0 flex-1 wrap-anywhere">
               {p.display_name || "Member"}
               {p.user_id === me ? <span className="text-muted"> (you)</span> : null}
             </span>

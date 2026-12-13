@@ -132,7 +132,7 @@ function MeasureForm({
         <ul className="flex flex-col gap-2 text-sm">
           {waiting.map((d) => (
             <li key={d.id} className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 break-words text-muted">
+              <span className="min-w-0 flex-1 wrap-anywhere text-muted">
                 “{d.raw_text}” · {offline ? "waiting for signal" : "reading…"}
               </span>
               {!offline ? (
@@ -144,7 +144,7 @@ function MeasureForm({
           ))}
           {failed.map((d) => (
             <li key={d.id} className="flex flex-col gap-1 rounded-lg border border-line p-2">
-              <span className="break-words">“{d.raw_text}”</span>
+              <span className="wrap-anywhere">“{d.raw_text}”</span>
               <span className="text-bad">Couldn&apos;t read it: {d.parsed?.error ?? "unknown error"}</span>
               <span className="flex gap-2">
                 <button

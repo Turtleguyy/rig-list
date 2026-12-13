@@ -51,6 +51,8 @@
 }
 
 html {
+  /* Native controls (select menus, scrollbars, date pickers) follow the system theme. */
+  color-scheme: light dark;
   /* Phones first: never scroll sideways, and don't let iOS inflate text on rotate. */
   overflow-x: hidden;
   -webkit-text-size-adjust: 100%;

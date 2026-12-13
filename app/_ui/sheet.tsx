@@ -64,11 +64,12 @@ export function Sheet({
       >
         <div className="mx-auto mb-1 h-1.5 w-10 shrink-0 rounded-full bg-line" aria-hidden="true" />
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold">{title}</h2>
+          {/* A long rig name wraps; it never squeezes the close button. */}
+          <h2 className="min-w-0 text-lg font-semibold wrap-anywhere">{title}</h2>
           <button
             type="button"
             onClick={onClose}
-            className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full text-2xl leading-none text-muted"
+            className="-mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-2xl leading-none text-muted"
             aria-label="Close"
           >
             ×

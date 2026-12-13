@@ -22,18 +22,21 @@ export function AiValue({
   onOpen,
   children,
   className = "",
+  align = "left",
 }: {
   unverified: boolean;
   onOpen: () => void;
   children: ReactNode;
   className?: string;
+  /** How its text lines up when it wraps. */
+  align?: "left" | "right";
 }) {
   if (!unverified) return <>{children}</>;
   return (
     <button
       type="button"
       onClick={onOpen}
-      className={`-my-2 inline min-h-11 py-2 text-left underline decoration-muted decoration-dotted underline-offset-4 ${className}`}
+      className={`-my-2 inline min-h-11 py-2 ${align === "right" ? "text-right" : "text-left"} underline decoration-muted decoration-dotted underline-offset-4 ${className}`}
     >
       {children}
       <UnverifiedTag />
@@ -67,7 +70,7 @@ export function SourceSheet({
           {items.map((item) => (
             <div key={item.label} className="flex flex-col gap-0.5">
               <dt className="text-xs font-medium text-muted">{item.label}</dt>
-              <dd className="text-base break-words">{item.value}</dd>
+              <dd className="text-base wrap-anywhere">{item.value}</dd>
               <SourceLink url={item.source_url} />
             </div>
           ))}

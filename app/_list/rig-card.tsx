@@ -306,9 +306,10 @@ export function RigCard({
             </p>
           ) : null}
         </div>
-        <p className="shrink-0 text-right text-xl font-semibold tabular-nums">
+        {/* Narrow, so an "unverified" tag wraps under the price instead of squeezing the name. */}
+        <p className="max-w-36 shrink-0 text-right text-xl font-semibold tabular-nums">
           {rig.price !== null ? (
-            <AiValue unverified={isUnverified("price")} onOpen={() => showSource("price")}>
+            <AiValue unverified={isUnverified("price")} onOpen={() => showSource("price")} align="right">
               {formatMoney(rig.price)}
             </AiValue>
           ) : (
@@ -365,7 +366,7 @@ export function RigCard({
           {specs.map(([label, value, field]) => (
             <div key={label} className="min-w-0">
               <dt className="text-xs text-muted">{label}</dt>
-              <dd className="break-words">
+              <dd className="wrap-anywhere">
                 <AiValue unverified={isUnverified(field)} onOpen={() => showSource(field)}>
                   {value}
                 </AiValue>
@@ -383,13 +384,13 @@ export function RigCard({
                 <dl className="flex flex-col gap-1.5 text-sm">
                   {rows.map((d) =>
                     d.origin === "ai" && !d.verified ? (
-                      <div key={d.id} className="flex flex-wrap items-baseline break-words">
+                      <div key={d.id} className="flex flex-wrap items-baseline wrap-anywhere">
                         {d.label ? <dt className="font-medium">{d.label}:&nbsp;</dt> : null}
                         <dd className="min-w-0">
                           <button
                             type="button"
                             onClick={() => setDetailOpen(d.id)}
-                            className="-mx-1 min-h-11 rounded px-1 py-1.5 text-left break-words"
+                            className="-mx-1 min-h-11 rounded px-1 py-1.5 text-left wrap-anywhere"
                             aria-label={`${d.label ? `${d.label}: ` : ""}${d.value}, unverified: confirm or edit`}
                           >
                             <span className="underline decoration-muted decoration-dotted underline-offset-4">{d.value}</span>
@@ -398,7 +399,7 @@ export function RigCard({
                         </dd>
                       </div>
                     ) : (
-                      <div key={d.id} className="break-words">
+                      <div key={d.id} className="wrap-anywhere">
                         {d.label ? <dt className="inline font-medium">{d.label}: </dt> : null}
                         <dd className="inline">{d.value}</dd>
                       </div>
@@ -764,7 +765,7 @@ function Measurements({
             {group.lines.map((line) => (
               <li key={line.key} className="flex min-h-11 items-center gap-2">
                 <span className="w-20 shrink-0 text-muted capitalize">{line.dimension}</span>
-                <span className="min-w-0 flex-1 break-words tabular-nums">
+                <span className="min-w-0 flex-1 wrap-anywhere tabular-nums">
                   {line.tape ? (
                     <>
                       <span className="font-medium">{formatLength(line.tape.value_in)}</span>

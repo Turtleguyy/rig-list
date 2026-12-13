@@ -8,7 +8,9 @@ import { devices } from "playwright-core";
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A phone-sized context: iPhone 13 mini touch emulation at 375px wide. */
-export const PHONE = { ...devices["iPhone 13 mini"], viewport: { width: 375, height: 812 } };
+// (defaultBrowserType is for Playwright's test runner, not a context option.)
+export const PHONE = { ...devices["iPhone 13 Mini"], viewport: { width: 375, height: 812 } };
+delete PHONE.defaultBrowserType;
 
 /** Answers a request with a server error, to simulate an outage. */
 export const fail500 = (route) =>

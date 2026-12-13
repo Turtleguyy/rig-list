@@ -420,7 +420,7 @@ function KindToggle({ value, onChange }: { value: Criterion["kind"]; onChange: (
           aria-checked={value === kind}
           aria-label={kind === "must" ? "Must-have" : "Nice to have"}
           onClick={() => value !== kind && onChange(kind)}
-          className={`h-10 min-w-14 rounded-md px-3 text-sm font-medium ${value === kind ? "bg-accent text-accent-ink" : ""}`}
+          className={`h-11 min-w-14 rounded-md px-3 text-sm font-medium ${value === kind ? "bg-accent text-accent-ink" : ""}`}
         >
           {kind === "must" ? "Must" : "Nice"}
         </button>
