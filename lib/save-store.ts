@@ -19,6 +19,8 @@ export function createSaveStore(onError: (key: string, message: string) => void 
   /** key → number of the latest save made under it */
   const latest = new Map<string, number>();
   let snapshot: SaveSnapshot = { pending: {}, failed: {} };
+  /** When the last write finished, either way (epoch ms, this phone's clock): a failed one may still have landed. */
+  let lastWriteAt = 0;
 
   const update = (next: SaveSnapshot) => {
     snapshot = next;
@@ -44,6 +46,7 @@ export function createSaveStore(onError: (key: string, message: string) => void 
       try {
         if (discarded.has(key)) return true; // its row was deleted: nothing left to save
         const outcome = await settle(write);
+        lastWriteAt = Date.now();
         if (discarded.has(key)) return true;
         const failed = { ...snapshot.failed };
         if (outcome.error) {
@@ -71,7 +74,13 @@ export function createSaveStore(onError: (key: string, message: string) => void 
 
   /** Any task behind a queue's pending saves (e.g. a delete that reports its own error). */
   function enqueue<T>(queue: string, task: () => PromiseLike<T>): Promise<T> {
-    return run(queue, task);
+    return run(queue, async () => {
+      try {
+        return await task();
+      } finally {
+        lastWriteAt = Date.now();
+      }
+    });
   }
 
   /** Forgets failures and drops pending retries for keys starting with `prefix` (e.g. a deleted rig's). */
@@ -96,6 +105,7 @@ export function createSaveStore(onError: (key: string, message: string) => void 
     discard,
     retryAll,
     getSnapshot: () => snapshot,
+    lastWriteAt: () => lastWriteAt,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {

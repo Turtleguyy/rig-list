@@ -47,6 +47,11 @@ export type ListData = {
    * phone's first render agree even if the phone's clock is off.
    */
   readAt: number;
+  /**
+   * When the server started reading (epoch ms, server clock). A save that
+   * finished after this may be missing from the data (lib/stale-read.ts).
+   */
+  readStartedAt: number;
 };
 
 /** Signed photo URLs outlive a long day on the lot without a reload. */
@@ -64,6 +69,7 @@ function must<T>(label: string, res: { data: T | null; error: { message: string 
  * pages past PostgREST's row cap (fetchAll), so a big list is never cut short.
  */
 export async function loadListData(supabase: SupabaseClient, listId: string): Promise<ListData> {
+  const readStartedAt = Date.now();
   const exact = { count: "exact" } as const;
 
   /** Every row of `table` matching `col = val`, paged by its unique `id`. */
@@ -164,6 +170,7 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
   const readAt = Date.now();
   return {
     readAt,
+    readStartedAt,
     list: listRow,
     defaultLoan,
     prefs: prefs.error

@@ -50,6 +50,8 @@ import {
 } from "@/lib/offline/outbox";
 import { saveSnapshot } from "@/lib/offline/snapshot";
 import { OfflineBanner } from "./offline-banner";
+import { MAX_SKIPPED_READS, mayPredateWrite } from "@/lib/stale-read";
+import { LIST_FILTER, LIVE_TABLES, concernsList, pairKey, type Change, type OnScreen } from "@/lib/live";
 
 /** Outbox items being sent right now ("key@seq"), so a flush never sends one twice at once. */
 const sending = new Set<string>();
@@ -135,6 +137,10 @@ export function ListView({
   const live = mode === "live";
   const networkOffline = useOffline();
   const offline = !live || networkOffline;
+  const offlineRef = useRef(offline);
+  useEffect(() => {
+    offlineRef.current = offline;
+  }, [offline]);
   const groups = useMemo(() => orderGroups(data.groups), [data.groups]);
   // What's queued on this phone shows right away (it's already in memory
   // when you come back to the list; after a restart, once storage is read).
@@ -160,7 +166,7 @@ export function ListView({
   // a failure on one list never shows on, or gets cleared by, another.
   const loanKey = `loan:${list.id}`;
   const memoryKey = `${me}:${list.id}`;
-  const { failed, snapshot, save, enqueue, discard } = useSaves();
+  const { failed, snapshot, save, enqueue, discard, lastWriteAt } = useSaves();
   const loanBusy = !!(snapshot.pending[loanKey] || snapshot.failed[loanKey]);
   const [loanSync, setLoanSync] = useState<LoanSync>(() => {
     const remembered = loanMemory.get(memoryKey);
@@ -181,28 +187,41 @@ export function ListView({
   // keep their local copy and chip. (A different list remounts instead:
   // page.tsx keys on the list id.)
   const [loaded, setLoaded] = useState(data);
+  // A read that may have started before our last save finished is skipped
+  // and read again (lib/stale-read.ts): merged, it could undo that save on
+  // screen, or drop a rig just added.
+  // At most twice in a row, so a wrong clock or nonstop editing can't hold
+  // off the other person's changes.
+  const [reread, setReread] = useState(0);
+  const [skipped, setSkipped] = useState(0);
   if (loaded !== data) {
     setLoaded(data);
-    const merged = mergeFresh(
-      { rigs, rigGroups, rigCriteria, details, fieldMeta, notes },
-      data,
-      busyIds(snapshot),
-      { edits: pendingEdits.get, saving: (key) => !!(snapshot.pending[key] || snapshot.failed[key]), me },
-    );
-    const items = outbox.items();
-    const measured = mergeMeasureRows(data, { measurements, drafts }, items, me, list.id);
-    const queued = applyQueued({ ...merged, ...measured }, items, me, list.id);
-    queued.measurements = queued.measurements.filter((m) => !deletedMeasurements.has(m.id));
-    queued.drafts = queued.drafts.filter((d) => !discardedDrafts.has(d.id));
-    setRigs(withStartFailures(queued.rigs));
-    setRigGroups(merged.rigGroups);
-    setRigCriteria(merged.rigCriteria);
-    setDetails(merged.details);
-    setFieldMeta(merged.fieldMeta);
-    setNotes(queued.notes);
-    setMeasurements(queued.measurements);
-    setDrafts(queued.drafts);
-    setLoanSync(mergeFreshPrefs(loanSync, data.prefs, loanBusy));
+    if (live && skipped < MAX_SKIPPED_READS && mayPredateWrite(data.readStartedAt, lastWriteAt())) {
+      setSkipped((n) => n + 1);
+      setReread((n) => n + 1);
+    } else {
+      setSkipped(0);
+      const merged = mergeFresh(
+        { rigs, rigGroups, rigCriteria, details, fieldMeta, notes },
+        data,
+        busyIds(snapshot),
+        { edits: pendingEdits.get, saving: (key) => !!(snapshot.pending[key] || snapshot.failed[key]), me },
+      );
+      const items = outbox.items();
+      const measured = mergeMeasureRows(data, { measurements, drafts }, items, me, list.id);
+      const queued = applyQueued({ ...merged, ...measured }, items, me, list.id);
+      queued.measurements = queued.measurements.filter((m) => !deletedMeasurements.has(m.id));
+      queued.drafts = queued.drafts.filter((d) => !discardedDrafts.has(d.id));
+      setRigs(withStartFailures(queued.rigs));
+      setRigGroups(merged.rigGroups);
+      setRigCriteria(merged.rigCriteria);
+      setDetails(merged.details);
+      setFieldMeta(merged.fieldMeta);
+      setNotes(queued.notes);
+      setMeasurements(queued.measurements);
+      setDrafts(queued.drafts);
+      setLoanSync(mergeFreshPrefs(loanSync, data.prefs, loanBusy));
+    }
   }
   const { flags: open, setFlag: setOpen } = useStoredFlags(`rig-list:sections:${list.id}`);
   const [toast, setToast] = useState<string | null>(null);
@@ -221,54 +240,111 @@ export function ListView({
   }, []);
   useEffect(() => () => clearTimeout(toastTimer.current), []);
 
-  // Research runs on the server; its results arrive through realtime on rigs
-  // (RLS limits the feed to your lists). A change to a rig's research state
-  // or photo re-reads the list, which also brings its details and criteria.
-  // Phones drop sockets when locked, so coming back to the app, and a slow
-  // poll while anything is researching, catch what realtime missed.
+  // Live updates: research results and the other person's edits arrive
+  // through realtime (RLS limits the feed to your lists; lib/live.ts picks
+  // what concerns this one) and re-read the list, which merges them in
+  // without losing anything of yours that's unsaved. Phones drop sockets
+  // when locked, so a reconnect and coming back to the app re-read it too,
+  // and a slow poll runs while anything is researching.
   const rigsRef = useRef(rigs);
   const rigCriteriaRef = useRef(rigCriteria);
+  const screenRef = useRef<OnScreen | null>(null);
   useEffect(() => {
     rigsRef.current = rigs;
     rigCriteriaRef.current = rigCriteria;
-  }, [rigs, rigCriteria]);
+    screenRef.current = {
+      listId: list.id,
+      memberIds: new Set(members.map((m) => m.user_id)),
+      rigs: new Map(rigs.map((r) => [r.id, r])),
+      rigGroups,
+      rigCriteria: new Map(rigCriteria.map((rc) => [pairKey(rc.rig_id, rc.criterion_id), rc])),
+      fieldMeta: new Map(fieldMeta.map((m) => [pairKey(m.rig_id, m.field), m])),
+      notes: new Map(notes.map((n) => [pairKey(n.rig_id, n.author_id), n])),
+      details: new Map(details.map((d) => [d.id, d])),
+      measurements: new Map(measurements.map((m) => [m.id, m])),
+      prefsVersion: loanSync.since,
+      rowIds: new Set([
+        ...groups.map((g) => g.id),
+        ...criteria.map((c) => c.id),
+        ...details.map((d) => d.id),
+        ...notes.map((n) => n.id),
+        ...measurements.map((m) => m.id),
+      ]),
+    };
+  }, [rigs, rigCriteria, rigGroups, fieldMeta, list.id, members, groups, criteria, details, notes, measurements, loanSync.since]);
   const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const firstAsked = useRef(0);
   const refresh = useCallback(() => {
+    // A burst of changes (research writes many rows) is one re-read, but a
+    // steady stream can't hold it off for more than two seconds.
+    const now = Date.now();
+    if (!firstAsked.current) firstAsked.current = now;
     clearTimeout(refreshTimer.current);
-    refreshTimer.current = setTimeout(() => router.refresh(), 300);
+    const wait = Math.max(0, Math.min(400, firstAsked.current + 2000 - now));
+    refreshTimer.current = setTimeout(() => {
+      firstAsked.current = 0;
+      router.refresh();
+    }, wait);
   }, [router]);
   useEffect(() => () => clearTimeout(refreshTimer.current), []);
+  useEffect(() => {
+    if (reread) refresh();
+  }, [reread, refresh]);
 
   useEffect(() => {
     if (!live) return;
     const supabase = db();
     let stopped = false;
+    // One channel per table (all on one socket): if one table can't be
+    // joined, the others still bring their changes.
+    const channels = LIVE_TABLES.map((table) =>
+      supabase.channel(`list:${list.id}:${table}`).on("postgres_changes", { event: "*", schema: "public", table, filter: LIST_FILTER[table]?.(list.id) }, (payload) => {
+        const change: Change = {
+          table,
+          eventType: payload.eventType,
+          new: (payload.new ?? {}) as Record<string, unknown>,
+          old: (payload.old ?? {}) as Record<string, unknown>,
+        };
+        if (screenRef.current && concernsList(change, screenRef.current)) refresh();
+      }),
+    );
     // The socket must carry the user's token before joining: without it the
-    // join runs as anon, which can't read rigs, and Supabase refuses the
-    // subscription ("invalid column for filter list_id"). On first load the
+    // join runs as anon, which can't read anything. On first load the
     // session is still being read when this runs, so wait for it.
-    const channel = supabase
-      .channel(`rigs:${list.id}`)
-      .on(
-        "postgres_changes",
-        { event: "UPDATE", schema: "public", table: "rigs", filter: `list_id=eq.${list.id}` },
-        (payload) => {
-          const row = payload.new as Partial<Rig>;
-          const local = rigsRef.current.find((r) => r.id === row.id);
-          if (!local || local.research_status !== row.research_status || local.photo_path !== row.photo_path) refresh();
-        },
-      );
     void supabase.realtime
       .setAuth()
-      .catch(() => {}) // no token: the poll and the refresh on return still catch results
+      .catch(() => {}) // no token: coming back to the app still re-reads
       .then(() => {
-        if (!stopped) channel.subscribe();
+        if (stopped) return;
+        for (const channel of channels) {
+          let joinedBefore = false;
+          channel.subscribe((status, err) => {
+            if (status === "CHANNEL_ERROR") console.warn(`Live updates (${channel.topic}):`, err?.message ?? status);
+            if (status !== "SUBSCRIBED") return;
+            // Rejoined after the socket dropped: changes made meanwhile were missed.
+            if (joinedBefore) refresh();
+            joinedBefore = true;
+          });
+        }
       });
     return () => {
       stopped = true;
-      void supabase.removeChannel(channel);
+      for (const channel of channels) void supabase.removeChannel(channel);
     };
   }, [list.id, refresh, live]);
+
+  // Back to the app after a while (phone unlocked, app switched back): re-read.
+  useEffect(() => {
+    if (!live) return;
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") hiddenAt = Date.now();
+      // Offline, nothing to re-read: signal coming back re-reads instead.
+      else if (hiddenAt && Date.now() - hiddenAt > 15_000 && !offlineRef.current) refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [live, refresh]);
 
   // The card's research state depends on the clock (time-outs, a rig whose
   // research never started), so it re-renders every so often while waiting.
@@ -361,12 +437,10 @@ export function ListView({
     [rigs, patchRig],
   );
 
-  const offlineRef = useRef(offline);
   const snapshotRef = useRef(snapshot);
   const researchRef = useRef(research);
   const draftsRef = useRef(drafts);
   useEffect(() => {
-    offlineRef.current = offline;
     snapshotRef.current = snapshot;
     researchRef.current = research;
     draftsRef.current = drafts;

@@ -27,6 +27,7 @@ export function useSaves() {
     save: store.save,
     enqueue: store.enqueue,
     discard: store.discard,
+    lastWriteAt: store.lastWriteAt,
   };
 }
 

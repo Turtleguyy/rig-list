@@ -1,6 +1,6 @@
 // The invite token a new user signed up with (options.data.invite_token) is
-// stored in their metadata and every JWT. accept_invite removes it, leaving
-// the rest of the metadata alone.
+// stored in their metadata and every JWT, along with the display_name typed
+// at sign-up. accept_invite removes both; the name lives on in profiles.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { admin, cleanup, createFixtureInvite, createFixtureList, createSignedInUser } from "./helpers";
 
@@ -18,7 +18,7 @@ afterAll(async () => {
 });
 
 describe("accept_invite", () => {
-  it("drops invite_token from the user's metadata and later JWTs", async () => {
+  it("drops invite_token and display_name from the user's metadata and later JWTs", async () => {
     const user = await createSignedInUser("tokenclean", token);
     userIds.push(user.id);
 
@@ -32,7 +32,9 @@ describe("accept_invite", () => {
 
     const after = await admin.auth.admin.getUserById(user.id);
     expect(after.data.user?.user_metadata).not.toHaveProperty("invite_token");
-    expect(after.data.user?.user_metadata?.display_name).toBe("Test tokenclean");
+    expect(after.data.user?.user_metadata).not.toHaveProperty("display_name");
+    const { data: profile } = await admin.from("profiles").select("display_name").eq("id", user.id).single();
+    expect(profile?.display_name).toBe("Test tokenclean");
 
     // A refreshed session's JWT no longer carries it.
     const refreshed = await user.client.auth.refreshSession();

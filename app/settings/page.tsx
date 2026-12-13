@@ -8,6 +8,7 @@ import { contentVersion } from "@/lib/content-version";
 import type { Criterion, Group, Status } from "@/lib/rig-types";
 import { PageColumn } from "@/app/_ui/page-column";
 import { SettingsView, type SettingsData } from "./settings-view";
+import type { Invite, Person } from "./people";
 
 export default function SettingsPage({ searchParams }: PageProps<"/settings">) {
   return (
@@ -22,7 +23,8 @@ export default function SettingsPage({ searchParams }: PageProps<"/settings">) {
 async function Settings({ searchParams }: { searchParams: PageProps<"/settings">["searchParams"] }) {
   const supabase = await createClient();
   const { data: auth } = await supabase.auth.getClaims();
-  if (!auth?.claims?.sub) redirect("/login");
+  const me = auth?.claims?.sub;
+  if (!me) redirect("/login");
 
   const { list: requested } = await searchParams;
 
@@ -30,7 +32,7 @@ async function Settings({ searchParams }: { searchParams: PageProps<"/settings">
   try {
     const { id } = await resolveCurrentList(supabase, typeof requested === "string" ? requested : null);
     const exact = { count: "exact" } as const;
-    const [list, groups, criteria, rigGroups, rigCriteria] = await Promise.all([
+    const [list, groups, criteria, rigGroups, rigCriteria, members, invites] = await Promise.all([
       supabase.from("lists").select("id, name, context").eq("id", id).single(),
       fetchAll<Row>("groups", (after) => {
         let q = supabase.from("groups").select("id, list_id, name, position, created_at", exact).eq("list_id", id);
@@ -61,7 +63,22 @@ async function Settings({ searchParams }: { searchParams: PageProps<"/settings">
         if (after) q = q.or(afterPair("rig_id", "criterion_id", after));
         return q.order("rig_id").order("criterion_id");
       }),
+      supabase.from("list_members").select("user_id, role, created_at").eq("list_id", id).order("created_at"),
+      // RLS: only owners see invites; everyone else gets none.
+      supabase
+        .from("list_invites")
+        .select("id, token, expires_at")
+        .eq("list_id", id)
+        .is("revoked_at", null)
+        .gt("expires_at", new Date().toISOString())
+        .order("created_at", { ascending: false }),
     ]);
+    if (members.error) throw new Error(`members: ${members.error.message}`);
+    if (invites.error) throw new Error(`invites: ${invites.error.message}`);
+    const memberIds = members.data.map((m) => m.user_id as string);
+    const profiles = await supabase.from("profiles").select("id, display_name").in("id", memberIds);
+    if (profiles.error) throw new Error(`profiles: ${profiles.error.message}`);
+    const nameOf = new Map(profiles.data.map((p) => [p.id as string, (p.display_name as string) || ""]));
     if (list.error || !list.data) throw new Error(list.error?.message ?? "list not found");
     const count = (ids: string[]) => {
       const out: Record<string, number> = {};
@@ -76,6 +93,15 @@ async function Settings({ searchParams }: { searchParams: PageProps<"/settings">
         rigGroups.map((r) => ({ group_id: r.group_id as string, status: (r.rigs as { status: Status }).status })),
       ),
       answersPerCriterion: count(rigCriteria.map((r) => r.criterion_id as string)),
+      me,
+      people: members.data.map(
+        (m): Person => ({
+          user_id: m.user_id as string,
+          role: m.role as Person["role"],
+          display_name: nameOf.get(m.user_id as string) ?? "",
+        }),
+      ),
+      invites: invites.data as Invite[],
     };
   } catch (err) {
     console.error("Settings: couldn't load the list:", err);

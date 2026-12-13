@@ -124,16 +124,7 @@ export function ConfirmSheet({
   );
 }
 
-export function buttonClass(kind: "primary" | "secondary" | "danger" = "primary") {
-  const base =
-    "inline-flex h-12 items-center justify-center rounded-xl px-4 text-base font-medium disabled:opacity-60";
-  if (kind === "primary") return `${base} bg-accent text-accent-ink`;
-  if (kind === "danger") return `${base} bg-bad text-white`;
-  return `${base} border border-line`;
-}
-
-export const inputClass =
-  "min-h-12 w-full rounded-xl border border-line bg-transparent px-3 py-2 text-base outline-none focus:border-accent";
-
-export const selectClass =
-  "h-11 max-w-full rounded-lg border border-line bg-surface px-2 text-base outline-none focus:border-accent";
+// The class helpers live in a plain module so Server Components can call them
+// too (a function exported from a "use client" file can't be called on the server).
+import { buttonClass } from "./styles";
+export { buttonClass, inputClass, selectClass } from "./styles";

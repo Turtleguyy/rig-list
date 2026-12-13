@@ -9,7 +9,7 @@ import { confirmUrl } from "@/lib/site-url";
 export type SignInState =
   | { status: "idle" }
   | { status: "sent"; email: string }
-  | { status: "error"; message: string; email: string };
+  | { status: "error"; message: string; email: string; name?: string };
 
 // Sends a magic link. New accounts are only created if the "before user
 // created" hook allows it (allow-list, open sign-up, or a valid invite_token).
@@ -20,9 +20,10 @@ export async function sendMagicLink(
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const inviteToken = String(formData.get("invite_token") ?? "").trim();
   const next = safeNext(String(formData.get("next") ?? ""));
+  const name = displayName(formData.get("display_name"));
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { status: "error", message: "Enter a valid email address.", email };
+    return { status: "error", message: "Enter a valid email address.", email, name };
   }
 
   // The link's origin comes from server config, never from request headers.
@@ -31,7 +32,7 @@ export async function sendMagicLink(
     confirm = confirmUrl({ next, inviteToken });
   } catch (err) {
     console.error("sendMagicLink:", err instanceof Error ? err.message : err);
-    return { status: "error", message: AUTH_BROKEN_MESSAGE, email };
+    return { status: "error", message: AUTH_BROKEN_MESSAGE, email, name };
   }
 
   const supabase = await createClient();
@@ -40,15 +41,24 @@ export async function sendMagicLink(
     options: {
       shouldCreateUser: true,
       emailRedirectTo: confirm,
-      // Read by the sign-up hook; ignored for existing users.
-      data: inviteToken ? { invite_token: inviteToken } : undefined,
+      // Read by the sign-up hook and the profile trigger; ignored for existing users.
+      data:
+        inviteToken || name
+          ? { ...(inviteToken ? { invite_token: inviteToken } : {}), ...(name ? { display_name: name } : {}) }
+          : undefined,
     },
   });
 
   if (error) {
-    return { status: "error", message: friendlyAuthError(error), email };
+    return { status: "error", message: friendlyAuthError(error), email, name };
   }
   return { status: "sent", email };
+}
+
+/** A typed name, tidied: one line, at most 40 characters, or undefined. */
+function displayName(raw: FormDataEntryValue | null): string | undefined {
+  const name = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+  return name || undefined;
 }
 
 export async function signOut() {

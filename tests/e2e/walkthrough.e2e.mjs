@@ -131,6 +131,30 @@ export default async function walkthrough(h) {
   await shot("3-list");
 
   // ---- persisted after reload ----
+  // A reload cancels saves still in flight (Playwright skips the app's
+  // "unsaved changes" prompt), so first wait until the database has them all.
+  const saved = async () => {
+    const rigs = h.need(await admin.from("rigs").select("id, name_raw, status, verdict").eq("list_id", listId), "rigs");
+    const sol = rigs.find((r) => r.name_raw.includes("Solitude"));
+    const coach = rigs.find((r) => r.name_raw.includes("Sample Coach"));
+    if (!sol || sol.status !== "Favorite" || !sol.verdict || coach?.status !== "Pass") return false;
+    const [groups, crit, notes] = await Promise.all([
+      admin.from("rig_groups").select("rig_id").eq("rig_id", sol.id),
+      admin.from("rig_criteria").select("note").eq("rig_id", sol.id),
+      admin.from("rig_notes").select("body").in("rig_id", rigs.map((r) => r.id)),
+    ]);
+    return (
+      groups.data?.length === 1 &&
+      crit.data?.some((c) => c.note === "Loft only, no door") &&
+      notes.data?.some((n) => n.body === "Stairs to the loft are steep.")
+    );
+  };
+  let landed = false;
+  for (const until = Date.now() + 15_000; !landed && Date.now() < until; ) {
+    landed = await saved();
+    if (!landed) await sleep(300);
+  }
+  check(landed, "card edits reached the database");
   await page.reload();
   await page.getByRole("heading", { name: "Our rigs" }).waitFor();
   const sections = (await page.locator("main:visible section > h2").allInnerTexts()).map((s) => s.replace(/\s+/g, " "));
@@ -159,8 +183,14 @@ export default async function walkthrough(h) {
   check(await page.getByText("“2026 Sample Coach 3610”").isVisible(), "the delete confirm names the rig");
   await shot("4-confirm", false);
   await page.getByRole("button", { name: "Delete for good" }).click();
-  await sleep(1000);
-  check((await cards().count()) === 2, "rig deleted");
+  let left = await cards().count();
+  for (const until = Date.now() + 10_000; left !== 2 && Date.now() < until; left = await cards().count()) await sleep(250);
+  check(left === 2, "rig deleted");
+  // The screen drops the card at once; give the delete itself time to land.
+  for (const until = Date.now() + 10_000; Date.now() < until; await sleep(300)) {
+    const { count } = await admin.from("rigs").select("id", { count: "exact", head: true }).eq("list_id", listId);
+    if (count === 2) break;
+  }
 
   const rows = h.need(await admin.from("rigs").select("name_raw, status, price, length_ft, truck_class").eq("list_id", listId), "rigs");
   const solitudeRow = rows.find((r) => r.name_raw.includes("Solitude"));

@@ -3,7 +3,16 @@
 import { useActionState } from "react";
 import { sendMagicLink, type SignInState } from "./actions";
 
-export function SignInForm({ inviteToken, next }: { inviteToken?: string; next?: string }) {
+export function SignInForm({
+  inviteToken,
+  next,
+  askName = false,
+}: {
+  inviteToken?: string;
+  next?: string;
+  /** Invitees: an optional name, so their notes show it (new accounts only). */
+  askName?: boolean;
+}) {
   const [state, action, pending] = useActionState<SignInState, FormData>(sendMagicLink, {
     status: "idle",
   });
@@ -41,6 +50,22 @@ export function SignInForm({ inviteToken, next }: { inviteToken?: string; next?:
         placeholder="you@example.com"
         className="h-12 rounded-xl border border-black/15 bg-transparent px-4 text-base outline-none focus:border-foreground dark:border-white/20"
       />
+      {askName ? (
+        <>
+          <label htmlFor="display_name" className="text-sm font-medium">
+            Your name <span className="font-normal text-muted">· optional, for a new account</span>
+          </label>
+          <input
+            id="display_name"
+            name="display_name"
+            autoComplete="given-name"
+            autoCapitalize="words"
+            maxLength={40}
+            defaultValue={state.status === "error" ? state.name : ""}
+            className="h-12 rounded-xl border border-black/15 bg-transparent px-4 text-base outline-none focus:border-foreground dark:border-white/20"
+          />
+        </>
+      ) : null}
       <button
         type="submit"
         disabled={pending}

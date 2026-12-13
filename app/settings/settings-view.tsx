@@ -13,6 +13,7 @@ import { ConfirmSheet, buttonClass, inputClass } from "@/app/_ui/sheet";
 import { signOut } from "@/app/auth/actions";
 import { clearSnapshot } from "@/lib/offline/snapshot";
 import { outbox } from "@/lib/offline/outbox-store";
+import { People, type Invite, type Person } from "./people";
 
 
 export type SettingsData = {
@@ -21,6 +22,10 @@ export type SettingsData = {
   criteria: Criterion[];
   rigsPerGroup: Record<string, number>;
   answersPerCriterion: Record<string, number>;
+  me: string;
+  people: Person[];
+  /** Live invite links (owners only; empty for everyone else). */
+  invites: Invite[];
 };
 
 type Pending =
@@ -313,6 +318,8 @@ export function SettingsView({ data }: { data: SettingsData }) {
         </ol>
         <AddRow placeholder="New group, e.g. Two bedrooms" button="Add group" onAdd={addGroup} />
       </Card>
+
+      <People listId={listId} me={data.me} people={data.people} invites={data.invites} />
 
       {/* The copy of the list kept for offline use goes with the session. */}
       <form action={signOut} onSubmit={forgetOnSignOut} className="pt-4">
