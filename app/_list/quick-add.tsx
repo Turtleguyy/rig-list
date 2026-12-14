@@ -1,15 +1,37 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { parseNumberInput } from "@/lib/format";
 import { cleanUrl } from "@/lib/rig-name";
 import { Sheet, buttonClass, inputClass } from "@/app/_ui/sheet";
 
 export type QuickAddInput = { name: string; tourUrl: string | null; price: number | null };
 
-/** The sticky "+" and its sheet: full name, optional tour link and price. */
+/**
+ * The sticky "+" and its sheet: full name, optional tour link and price.
+ * It slides away while you scroll down through cards (so it doesn't sit on
+ * top of them) and comes back when you scroll up or stop for a moment.
+ */
 export function QuickAdd({ onAdd }: { onAdd: (input: QuickAddInput) => void }) {
   const [open, setOpen] = useState(false);
+  const [tucked, setTucked] = useState(false);
+  useEffect(() => {
+    let last = window.scrollY;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (y > last + 4 && y > 200) setTucked(true);
+      else if (y < last - 4) setTucked(false);
+      last = y;
+      clearTimeout(idle);
+      idle = setTimeout(() => setTucked(false), 900);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      clearTimeout(idle);
+    };
+  }, []);
 
   return (
     <>
@@ -17,7 +39,9 @@ export function QuickAdd({ onAdd }: { onAdd: (input: QuickAddInput) => void }) {
         type="button"
         onClick={() => setOpen(true)}
         aria-label="Add a rig"
-        className="fixed z-10 flex h-16 w-16 items-center justify-center rounded-full bg-accent text-4xl leading-none text-accent-ink shadow-lg"
+        className={`fixed z-10 flex h-16 w-16 items-center justify-center rounded-full bg-accent text-4xl leading-none text-accent-ink shadow-lg transition-transform duration-200 ${
+          tucked ? "translate-y-[calc(100%+2rem)]" : ""
+        }`}
         style={{
           right: "max(1rem, env(safe-area-inset-right))",
           bottom: "max(1rem, env(safe-area-inset-bottom))",

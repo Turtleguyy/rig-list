@@ -97,7 +97,23 @@ const STATUS_BORDER: Record<Status, string> = {
   Sold: "border-l-line opacity-70",
 };
 
-const TONE_DOT = { win: "bg-[#2e9e5b]", maybe: "bg-[#e3a21b]", no: "bg-[#d64545]" } as const;
+const TONE = {
+  win: { dot: "bg-[#2e9e5b]", label: "Strong pick", text: "text-good" },
+  maybe: { dot: "bg-[#e3a21b]", label: "Worth a look", text: "text-warn" },
+  no: { dot: "bg-[#d64545]", label: "Not a fit", text: "text-bad" },
+} as const;
+
+/** Small all-caps section label inside a card (same treatment as the band's labels). */
+const EYEBROW = "text-[0.6875rem] font-semibold tracking-[0.12em] text-muted uppercase";
+
+/** Shown above the title; New needs no label. */
+const STATUS_EYEBROW: Partial<Record<Status, { label: string; className: string }>> = {
+  Favorite: { label: "★ Favorite", className: "text-fav" },
+  Contacted: { label: "Contacted", className: "text-accent" },
+  Seen: { label: "Seen", className: "text-accent" },
+  Pass: { label: "Passed", className: "text-muted" },
+  Sold: { label: "Sold", className: "text-muted" },
+};
 
 export function RigCard({
   rig,
@@ -218,7 +234,7 @@ export function RigCard({
   return (
     <article
       id={`rig-${rig.id}`}
-      className={`flex scroll-mt-4 flex-col gap-3 rounded-xl border border-l-4 border-line bg-surface p-3.5 ${STATUS_BORDER[rig.status]} ${
+      className={`flex scroll-mt-[calc(env(safe-area-inset-top)+3.75rem)] flex-col gap-4 rounded-2xl border border-l-4 border-line bg-surface p-4 shadow-sm ${STATUS_BORDER[rig.status]} ${
         flash ? "ring-2 ring-accent" : ""
       }`}
     >
@@ -292,7 +308,12 @@ export function RigCard({
 
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h3 className="text-xl leading-tight font-semibold text-balance">
+          {STATUS_EYEBROW[rig.status] ? (
+            <p className={`mb-1 text-[0.6875rem] font-semibold tracking-[0.12em] uppercase ${STATUS_EYEBROW[rig.status]!.className}`}>
+              {STATUS_EYEBROW[rig.status]!.label}
+            </p>
+          ) : null}
+          <h3 className="text-xl leading-tight font-bold tracking-tight text-balance">
             {tiktok ? (
               <a href={tiktok} target="_blank" rel="noopener" className="border-b border-dotted border-accent">
                 {title}
@@ -312,7 +333,7 @@ export function RigCard({
             ) : null}
           </h3>
           {metaLine ? (
-            <p className="mt-0.5 text-sm text-muted">
+            <p className="mt-1 text-sm text-muted">
               <AiValue unverified={isUnverified("type", "seller", "location")} onOpen={() => showSource("type", "seller", "location")}>
                 {metaLine}
               </AiValue>
@@ -320,7 +341,7 @@ export function RigCard({
           ) : null}
         </div>
         {/* Narrow, so an "unverified" tag wraps under the price instead of squeezing the name. */}
-        <p className="max-w-36 shrink-0 text-right text-xl font-semibold tabular-nums">
+        <p className="max-w-36 shrink-0 text-right text-2xl leading-tight font-bold tracking-tight tabular-nums">
           {rig.price !== null ? (
             <AiValue unverified={isUnverified("price")} onOpen={() => showSource("price")} align="right">
               {formatMoney(rig.price)}
@@ -343,7 +364,9 @@ export function RigCard({
       ) : null}
 
       {criteria.length ? (
-        <ul className="flex flex-col" aria-label="What matters to us">
+        <div className="flex flex-col gap-1">
+        <p className={EYEBROW} aria-hidden="true">What matters</p>
+        <ul className="-mx-2 flex flex-col" aria-label="What matters to us">
           {criteria.map((c) => {
             const view = answerView(c, results.get(c.id));
             const result = view.result;
@@ -353,8 +376,8 @@ export function RigCard({
                 <button
                   type="button"
                   onClick={() => setCriterionOpen(c.id)}
-                  className={`flex min-h-11 w-full items-start gap-2 rounded-lg px-2 py-2 text-left text-sm ${
-                    loud ? "bg-bad/15 font-semibold text-bad" : ""
+                  className={`flex min-h-11 w-full items-start gap-2 rounded-lg px-2 py-2 text-left text-sm transition-colors ${
+                    loud ? "bg-bad/15 font-semibold text-bad hover:bg-bad/20" : "hover:bg-sunken"
                   }`}
                 >
                   <span className={`w-4 shrink-0 text-center text-base leading-5 ${MARKS[result].className}`} aria-hidden="true">
@@ -374,16 +397,17 @@ export function RigCard({
             );
           })}
         </ul>
+        </div>
       ) : null}
 
       {criteria.length && !queued ? (
         recheckState.kind === "busy" ? (
-          <p className="-mt-2 flex min-h-11 items-center gap-2 px-2 text-sm text-muted">
+          <p className="-mt-3 flex min-h-11 items-center gap-2 text-sm text-muted">
             <span className="h-2 w-2 rounded-full bg-accent motion-safe:animate-pulse" aria-hidden="true" />
             Re-checking against what matters…
           </p>
         ) : recheckState.kind === "failed" ? (
-          <div role="alert" className="-mt-2 flex items-center gap-3 px-2 text-sm text-bad">
+          <div role="alert" className="-mt-3 flex items-center gap-3 text-sm text-bad">
             <p className="min-w-0 flex-1">Re-check failed: {recheckState.error}</p>
             <button
               type="button"
@@ -398,7 +422,7 @@ export function RigCard({
           <button
             type="button"
             onClick={() => actions.recheck(rig.id)}
-            className="-mt-2 inline-flex min-h-11 items-center self-start px-2 text-sm font-medium text-accent"
+            className="-mt-3 inline-flex min-h-11 items-center self-start text-sm font-medium text-accent"
           >
             ↻ Re-check this rig
           </button>
@@ -424,11 +448,11 @@ export function RigCard({
       />
 
       {specs.length ? (
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm sm:grid-cols-3">
+        <dl className="grid grid-cols-3 gap-x-3 gap-y-3 text-sm">
           {specs.map(([label, value, field]) => (
-            <div key={label} className="min-w-0">
-              <dt className="text-xs text-muted">{label}</dt>
-              <dd className="wrap-anywhere">
+            <div key={label} className="flex min-w-0 flex-col gap-0.5">
+              <dt className="text-[0.6875rem] font-semibold tracking-[0.08em] text-muted uppercase">{label}</dt>
+              <dd className="font-medium wrap-anywhere">
                 <AiValue unverified={isUnverified(field)} onOpen={() => showSource(field)}>
                   {value}
                 </AiValue>
@@ -532,41 +556,31 @@ export function RigCard({
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          disabled={offline}
-          onClick={() => setEditing(true)}
-          className="h-11 rounded-lg border border-line px-3 text-base disabled:opacity-60"
-        >
-          Edit
-        </button>
-        <button
-          type="button"
-          onClick={() => setMeasuring(true)}
-          className="h-11 rounded-lg border border-line px-3 text-base"
-        >
-          📏 Measure
-        </button>
       </div>
-      {toReview ? (
-        <button
-          type="button"
-          onClick={() => setMeasuring(true)}
-          className="-mt-1 inline-flex min-h-11 items-center self-start rounded-full bg-accent/15 px-3 text-sm font-medium text-accent"
-        >
-          {toReview} ›
-        </button>
-      ) : null}
 
-      {rig.listing_urls.length || tours.length || found.length ? (
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={offline}
+            onClick={() => setEditing(true)}
+            className="inline-flex h-11 items-center rounded-lg border border-line px-3 text-sm font-medium transition-colors hover:bg-sunken disabled:opacity-60"
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            onClick={() => setMeasuring(true)}
+            className="inline-flex h-11 items-center rounded-lg border border-line px-3 text-sm font-medium transition-colors hover:bg-sunken"
+          >
+            📏 Measure
+          </button>
           {rig.listing_urls.map((url, i) => (
             <a
               key={`${i}-${url}`} // research or imports can repeat a URL
               href={url}
               target="_blank"
               rel="noopener"
-              className="inline-flex h-11 items-center rounded-lg border border-line px-3 text-sm font-medium"
+              className="inline-flex h-11 items-center rounded-lg border border-line px-3 text-sm font-medium transition-colors hover:bg-sunken"
             >
               {rig.listing_urls.length > 1 ? `Listing ${i + 1}` : "Listing"} ↗
             </a>
@@ -587,7 +601,16 @@ export function RigCard({
               {t.label}
             </a>
           ))}
-        </div>
+      </div>
+
+      {toReview ? (
+        <button
+          type="button"
+          onClick={() => setMeasuring(true)}
+          className="-mt-1 inline-flex min-h-11 items-center self-start rounded-full bg-accent/15 px-3 text-sm font-medium text-accent"
+        >
+          {toReview} ›
+        </button>
       ) : null}
 
       <NotSavedChip failed={failed} prefix={`${rig.id}:`} />
@@ -668,13 +691,13 @@ export function RigCard({
 function PriceMath({ price, terms }: { price: number; terms: LoanTerms }) {
   const loan = computeLoan(price, terms);
   return (
-    <div className="-mt-1 flex flex-col gap-0.5 text-sm tabular-nums">
+    <div className="-mt-1 flex flex-col gap-1 rounded-xl bg-sunken px-3 py-2.5 text-sm tabular-nums">
       {loan.kind === "cash" ? (
-        <p className="font-medium">Pay cash, no loan</p>
+        <p className="font-semibold">Pay cash, no loan</p>
       ) : (
         <>
           <p>
-            <span className="font-semibold">{formatMoney(loan.monthly)}/mo</span>
+            <span className="text-lg font-bold tracking-tight">{formatMoney(loan.monthly)}/mo</span>
             <span className="text-muted"> · {formatMoney(loan.interest)} interest</span>
           </p>
           {loan.payoff ? (
@@ -717,34 +740,37 @@ function Verdict({
     </button>
   ) : null;
   const { head, rest } = splitVerdict(verdict);
-  const dot = (
-    <span
-      aria-hidden="true"
-      className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${TONE_DOT[tone ?? "maybe"]}`}
-    />
+  const t = tone ? TONE[tone] : null;
+  // The AI's take: a tone label ("Strong pick") over the verdict text.
+  const label = (
+    <span className={`flex items-center gap-1.5 text-[0.6875rem] font-semibold tracking-[0.12em] uppercase ${t ? t.text : "text-muted"}`}>
+      <span aria-hidden="true" className={`size-2 rounded-full ${t ? t.dot : "bg-muted"}`} />
+      {t ? t.label : "The AI's take"}
+    </span>
   );
+  const box = "flex flex-col gap-1 rounded-xl border border-line px-3 py-2.5 text-[0.9375rem] leading-snug";
   if (!rest) {
     return (
-      <p className="flex gap-2 text-sm leading-snug">
-        {dot}
-        <span>
+      <div className={box}>
+        {label}
+        <p>
           {verdict}
           {tag}
-        </span>
-      </p>
+        </p>
+      </div>
     );
   }
   return (
-    <details className="text-sm leading-snug">
-      <summary className="flex min-h-11 cursor-pointer gap-2 py-1.5">
-        {dot}
+    <details className={`group ${box}`}>
+      <summary className="flex min-h-11 cursor-pointer flex-col gap-1 py-0.5">
+        {label}
         <span>
           {head}
           {/* Seen while collapsed too; the tappable tag is inside, since a button can't sit in a summary. */}
           {unverified ? <UnverifiedTag /> : null} <span className="whitespace-nowrap text-accent">more</span>
         </span>
       </summary>
-      <p className="mt-1 ml-[18px]">
+      <p className="mt-1">
         {rest}
         {tag}
       </p>
@@ -755,7 +781,7 @@ function Verdict({
 function Fold({ id, title, peek, children }: { id?: string; title: string; peek: string; children: ReactNode }) {
   return (
     <details id={id} className="group scroll-mt-4">
-      <summary className="flex min-h-11 cursor-pointer items-center gap-2 py-2 text-sm">
+      <summary className="flex min-h-11 cursor-pointer items-center gap-2 py-2 text-sm hover:text-accent">
         <span aria-hidden="true" className="text-muted transition-transform group-open:rotate-90">
           ›
         </span>

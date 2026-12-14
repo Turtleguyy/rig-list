@@ -129,6 +129,7 @@ async function passOne(h, browser, options, setup, { user, invite }) {
   const dense = page.locator("article", { hasText: LONG_WORD });
   const sheets = [
     ["quick-add", () => page.getByRole("button", { name: "Add a rig" }).click()],
+    ["loan", () => page.getByRole("button", { name: /Change loan numbers/ }).click()],
     ["edit", () => dense.getByRole("button", { name: "Edit", exact: true }).click()],
     ["measure", () => dense.getByRole("button", { name: /Measure/ }).first().click()],
     ["criterion", () => dense.getByRole("button", { name: /Second bedroom/ }).click()],

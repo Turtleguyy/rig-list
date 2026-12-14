@@ -40,20 +40,26 @@ export function Highlights({
   const more = live.length - shown.length;
 
   return (
-    <div className="flex flex-col">
-      <p className="text-xs font-medium text-muted">From our notes</p>
-      <ul className="flex flex-col" aria-label="From our notes">
+    <div className="flex flex-col gap-2">
+      <p className="text-[0.6875rem] font-semibold tracking-[0.12em] text-muted uppercase" aria-hidden="true">
+        From our notes
+      </p>
+      <ul className="flex flex-wrap gap-2" aria-label="From our notes">
         {shown.map((h) => (
-          <li key={h.id}>
+          <li key={h.id} className="max-w-full">
             <button
               type="button"
               onClick={() => setOpenId(h.id)}
-              className="flex min-h-11 w-full items-start gap-2 rounded-lg px-2 py-2 text-left text-sm"
+              className={`flex min-h-11 max-w-full items-center gap-1.5 rounded-2xl px-3 py-2 text-left text-sm leading-5 ${
+                h.pinned ? "bg-accent/15 font-medium hover:bg-accent/25" : "bg-sunken hover:bg-line/70"
+              }`}
             >
-              <span aria-hidden="true" className="w-4 shrink-0 text-center leading-5">
-                {h.pinned ? "📌" : "•"}
-              </span>
-              <span className="min-w-0 flex-1 leading-5 wrap-anywhere">
+              {h.pinned ? (
+                <span aria-hidden="true" className="shrink-0">
+                  📌
+                </span>
+              ) : null}
+              <span className="min-w-0 wrap-anywhere">
                 {h.pinned ? <span className="sr-only">Pinned: </span> : null}
                 {h.text}
               </span>
@@ -65,7 +71,7 @@ export function Highlights({
         <button
           type="button"
           onClick={() => setAll(!all)}
-          className="inline-flex min-h-11 items-center self-start px-2 text-sm text-accent"
+          className="-mt-1 inline-flex min-h-11 items-center self-start text-sm font-medium text-accent"
         >
           {all ? "Show fewer" : `+${more} more`}
         </button>

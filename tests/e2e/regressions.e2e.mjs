@@ -342,7 +342,7 @@ export default async function regressions(h) {
   const wp = await h.signIn(wide, user);
   const widePad = await wp.locator("main:visible").evaluate((m) => getComputedStyle(m).paddingLeft);
   const phonePad = await page.locator("main:visible").evaluate((m) => getComputedStyle(m).paddingLeft);
-  check(widePad === "20px" && phonePad === "12px", `side padding: ${phonePad} on phones, ${widePad} on desktop`);
+  check(widePad === "32px" && phonePad === "12px", `side padding: ${phonePad} on phones, ${widePad} on desktop`);
   await wide.close();
   await context.close();
 }

@@ -104,7 +104,9 @@ export default async function invite(h) {
 
     // A group made in Settings shows as a section on the other phone.
     await fresh.goto(`${h.base}/settings`);
-    check(await fresh.getByText("Only the list's owner can invite people.").isVisible(), "partner can't make invite links");
+    const ownerOnly = fresh.getByText("Only the list's owner can invite people.");
+    await ownerOnly.waitFor({ timeout: 10_000 }).catch(() => {});
+    check(await ownerOnly.isVisible(), "partner can't make invite links");
     await fresh.getByPlaceholder(/New group/).fill("Live group");
     await fresh.getByRole("button", { name: "Add group" }).click();
     check(

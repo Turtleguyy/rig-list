@@ -18,7 +18,6 @@ import type { ListData } from "@/lib/list-data";
 import type { CriterionResult, FieldMeta, Highlight, Rig, RigCriterion, RigDetail, RigNote, Status } from "@/lib/rig-types";
 import { buildSections, orderGroups, summarize } from "@/lib/sections";
 import { extractYear, findDuplicate, rigTitle } from "@/lib/rig-name";
-import { formatShortMoney } from "@/lib/format";
 import { newId } from "@/lib/uuid";
 import { NotSavedChip, expectRow, sequence, useSaves } from "@/app/_ui/saves";
 import { settle, type Outcome } from "@/lib/save-queue";
@@ -31,7 +30,7 @@ import { editWrites, quickAddFields, userFieldMeta, type RigPatch } from "@/lib/
 import { useStoredFlags } from "@/app/_ui/use-stored-flags";
 import { RigCard, type RigActions } from "./rig-card";
 import { QuickAdd, type QuickAddInput } from "./quick-add";
-import { LoanControls } from "./loan-controls";
+import { LoanSheet, LoanSummary } from "./loan-controls";
 import type { LoanTerms } from "@/lib/loan";
 import { acknowledge, localChange, mergeFreshPrefs, type LoanSync } from "@/lib/loan-sync";
 import { startResearch } from "@/lib/research-client";
@@ -51,6 +50,7 @@ import {
 import { saveSnapshot } from "@/lib/offline/snapshot";
 import { OfflineBanner } from "./offline-banner";
 import { RecheckBanner } from "./recheck-banner";
+import { ListHero } from "./list-hero";
 import { capture } from "@/lib/analytics";
 import { startRecheck } from "@/lib/recheck-client";
 import { recheckView } from "@/lib/recheck/rules";
@@ -272,6 +272,7 @@ export function ListView({
   const sections = useMemo(() => buildSections(rigs, groups, rigGroups), [rigs, groups, rigGroups]);
   const myDrafts = useMemo(() => drafts.filter((d) => d.author_id === me), [drafts, me]);
   const summary = useMemo(() => summarize(rigs, groups, rigGroups), [rigs, groups, rigGroups]);
+  const [loanOpen, setLoanOpen] = useState(false);
   const isOpen = useCallback((key: string) => open[key] ?? key !== "closed", [open]);
 
   const say = useCallback((message: string) => {
@@ -1147,48 +1148,32 @@ export function ListView({
 
   return (
     <>
+      <ListHero
+        name={list.name}
+        summary={summary}
+        settingsHref={`/settings?list=${encodeURIComponent(list.id)}`}
+        offline={offline}
+        loan={
+          <LoanSummary
+            terms={loan}
+            unavailable={loanSync.prefs === undefined}
+            offline={offline}
+            onOpen={() => setLoanOpen(true)}
+          />
+        }
+      />
       {offline ? (
         <OfflineBanner savedAt={live ? null : (savedAt ?? null)} waiting={myQueue.length} />
       ) : null}
-      <header className="flex items-start justify-between gap-3">
-        <h1 className="pt-1.5 text-2xl font-semibold tracking-tight">{list.name}</h1>
-        {offline ? (
-          <span
-            aria-disabled="true"
-            className="flex h-11 shrink-0 items-center rounded-xl border border-line bg-surface px-3 text-base opacity-60"
-          >
-            Settings
-          </span>
-        ) : (
-          <Link
-            href={`/settings?list=${encodeURIComponent(list.id)}`}
-            className="flex h-11 shrink-0 items-center rounded-xl border border-line bg-surface px-3 text-base"
-          >
-            Settings
-          </Link>
-        )}
-      </header>
 
-      <ul
-        aria-label="Summary"
-        className="flex flex-wrap gap-x-4 gap-y-1 rounded-xl border border-line bg-surface px-3 py-2 text-sm"
-      >
-        <Stat label="rigs" value={summary.total} />
-        <Stat label="active" value={summary.active} />
-        {summary.lowestActivePrice !== null ? (
-          <Stat label="lowest" value={formatShortMoney(summary.lowestActivePrice)} />
-        ) : null}
-        {summary.perGroup.map((g) => (
-          <Stat key={g.groupId} label={g.name} value={g.count} />
-        ))}
-        <Stat label="favorites" value={summary.favorites} />
-      </ul>
-
-      <LoanControls
+      <LoanSheet
+        open={loanOpen}
+        onClose={() => setLoanOpen(false)}
         terms={loan}
         isCustom={!!loanSync.prefs}
         unavailable={loanSync.prefs === undefined}
         offline={offline}
+        examplePrice={summary.lowestActivePrice}
         onChange={writeLoan}
         onReset={resetLoan}
       />
@@ -1223,23 +1208,34 @@ export function ListView({
         if (section.kind === "ungrouped" && section.rigs.length === 0 && groups.length > 0) return null;
         return (
           <section key={section.key} aria-labelledby={`h-${section.key}`} className="flex flex-col gap-3">
-            <h2 id={`h-${section.key}`} className="text-base">
+            <h2 id={`h-${section.key}`} className="mt-2">
+              {/* Same small all-caps treatment as the band's labels, with a rule out to the count. */}
               <button
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => setOpen(section.key, !expanded)}
-                className="flex min-h-11 w-full items-center gap-2 text-left font-semibold"
+                className="flex min-h-11 w-full items-center gap-2.5 px-1 text-left"
               >
-                <span aria-hidden="true" className={`text-muted transition-transform ${expanded ? "rotate-90" : ""}`}>
+                <span
+                  aria-hidden="true"
+                  className={`text-sm text-muted transition-transform ${expanded ? "rotate-90" : ""}`}
+                >
                   ›
                 </span>
-                <span className="min-w-0 flex-1">{section.title}</span>
-                <span className="text-sm font-normal text-muted">{section.rigs.length}</span>
+                <span className="max-w-[75%] text-[0.75rem] font-semibold tracking-[0.14em] wrap-anywhere text-foreground uppercase">
+                  {section.title}
+                </span>
+                <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-line" />
+                <span className="min-w-6 shrink-0 rounded-full bg-surface px-2 py-0.5 text-center text-xs font-semibold text-muted tabular-nums">
+                  {section.rigs.length}
+                </span>
               </button>
             </h2>
             {expanded ? (
               section.rigs.length ? (
-                section.rigs.map((rig) => (
+                // Two columns on desktop; each card keeps its own height.
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 lg:items-start lg:gap-4">
+                {section.rigs.map((rig) => (
                   <RigCard
                     key={rig.id}
                     rig={rig}
@@ -1263,7 +1259,8 @@ export function ListView({
                     queued={queuedRigIds.has(rig.id)}
                     highlights={highlights}
                   />
-                ))
+                ))}
+                </div>
               ) : (
                 <p className="px-1 text-sm text-muted">
                   {section.kind === "group"
@@ -1291,11 +1288,3 @@ export function ListView({
   );
 }
 
-function Stat({ label, value }: { label: string; value: string | number }) {
-  return (
-    <li className="flex items-baseline gap-1">
-      <span className="font-semibold tabular-nums">{value}</span>
-      <span className="text-muted">{label}</span>
-    </li>
-  );
-}

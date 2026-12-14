@@ -157,15 +157,16 @@ export default async function walkthrough(h) {
   check(landed, "card edits reached the database");
   await page.reload();
   await page.getByRole("heading", { name: "Our rigs" }).waitFor();
-  const sections = (await page.locator("main:visible section > h2").allInnerTexts()).map((s) => s.replace(/\s+/g, " "));
+  const sections = (await page.locator("main:visible section > h2").allTextContents()).map((s) => s.replace(/\s+/g, " "));
   check(sections[0]?.includes("Top list") && sections.at(-1)?.includes("Passed & sold"), `groups first, Passed & sold last (${sections.join(" / ")})`);
   check(!(await page.locator("article:visible", { hasText: "Sample Coach" }).isVisible()), "Passed & sold starts collapsed");
   check(await page.getByText("Loft only, no door").isVisible(), "criterion note persisted");
   check(await page.getByText("Huge rig with a great kitchen").isVisible(), "verdict persisted");
   const summary = (await page.getByRole("list", { name: "Summary" }).innerText()).replace(/\s+/g, " ");
+  const byGroup = (await page.getByRole("list", { name: "Active rigs by group" }).innerText()).replace(/\s+/g, " ");
   check(
-    /3 rigs/.test(summary) && /2 active/.test(summary) && /\$67k lowest/.test(summary) && /1 Top list/.test(summary) && /1 favorites/.test(summary),
-    `summary header (${summary})`,
+    /\$67k Lowest price/i.test(summary) && /2 of 3 Active/i.test(summary) && /1 Favorite\b/i.test(summary) && /Top list 1/.test(byGroup) && /Two bedrooms 0/.test(byGroup),
+    `summary header (${summary} | ${byGroup})`,
   );
   check((await solitude.getByRole("link", { name: /Tour/ }).count()) === 2, "duplicate add appended the second tour link");
 

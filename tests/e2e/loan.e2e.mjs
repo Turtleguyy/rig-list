@@ -33,6 +33,12 @@ export default async function loan(h) {
 
   const card = (model) => page.locator("article", { hasText: `Testline ${model}` });
   const text = async (model) => (await card(model).innerText()).replace(/\s+/g, " ");
+  // The loan numbers live in a sheet, opened from the line in the band.
+  const openLoan = async (p = page) => {
+    if (await p.locator("dialog[open]").count()) return;
+    await p.getByRole("button", { name: /Change loan numbers/ }).click();
+    await p.getByLabel(/^Down/i).waitFor();
+  };
   const prefsRow = async () =>
     need(await admin.from("user_list_prefs").select("*").eq("user_id", user.id).eq("list_id", listId), "prefs").at(0) ?? null;
 
@@ -52,8 +58,15 @@ export default async function loan(h) {
   await shot("1-defaults");
 
   // ---- change your numbers ----
-  await page.getByLabel("Down").selectOption({ label: "$20k" });
-  const apr = page.getByLabel("APR %");
+  const band = (await page.getByRole("button", { name: /Change loan numbers/ }).innerText()).replace(/\s+/g, " ");
+  check(band.includes("$30k down · 8.5% · 10 yr · pay off in 5 yr"), `the band shows your loan numbers (${band})`);
+  await openLoan();
+  check(
+    (await page.getByRole("status").filter({ hasText: "Cheapest rig" }).innerText()).includes("$23.3k: pay cash, no loan"),
+    "the sheet shows what the numbers mean for the cheapest rig",
+  );
+  await page.getByLabel(/^Down/i).selectOption({ label: "$20k" });
+  const apr = page.getByLabel(/^APR/i);
   await apr.fill("0");
   await apr.press("Enter");
   await sleep(1200);
@@ -64,8 +77,8 @@ export default async function loan(h) {
   check(row && Number(row.down) === 20000 && Number(row.apr) === 0 && row.term_years === 10 && row.payoff_years === 5, "prefs row saved");
 
   // A term not longer than the payoff year drops the payoff.
-  await page.getByLabel("Term").selectOption({ label: "5 yr" });
-  const payoff = page.getByLabel("Pay off in");
+  await page.getByLabel(/^Term/i).selectOption({ label: "5 yr" });
+  const payoff = page.getByLabel(/^Pay off in/i);
   check((await payoff.inputValue()) === "0", "term 5 with payoff 5 → payoff none");
   const offered = await payoff.locator("option").allInnerTexts();
   check(offered.join("|") === "None|1 yr|2 yr|3 yr|4 yr", `payoff menu shorter than term (${offered.join(", ")})`);
@@ -90,6 +103,7 @@ export default async function loan(h) {
   // ---- layout ----
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check(overflow <= 0, `no horizontal scroll (${overflow}px)`);
+  await openLoan();
   const small = await page.evaluate(() =>
     [...document.querySelectorAll("input, select")].filter((el) => parseFloat(getComputedStyle(el).fontSize) < 16).length,
   );
@@ -132,7 +146,8 @@ export default async function loan(h) {
   await page.route(pattern, (route) =>
     route.request().method() === "POST" && route.request().postData()?.includes(listId) ? fail500(route) : route.continue(),
   );
-  await page.getByLabel("Down").selectOption({ label: "$20k" });
+  await openLoan();
+  await page.getByLabel(/^Down/i).selectOption({ label: "$20k" });
   await sleep(1200);
   check(await loanChip.isVisible(), "list A: failed loan save shows its chip");
 
@@ -140,7 +155,8 @@ export default async function loan(h) {
   check(await page.getByRole("heading", { name: "Second list" }).isVisible(), "switched to list B in the same tab");
   check(!(await loanChip.isVisible()), "list B doesn't show list A's loan chip");
   check(await banner.isVisible(), "the app-wide banner still reports A's unsaved change");
-  await page.getByLabel("Down").selectOption({ label: "$15k" });
+  await openLoan();
+  await page.getByLabel(/^Down/i).selectOption({ label: "$15k" });
   await sleep(1500);
   check(Number((await prefsOf(other))?.down) === 15000, "list B's own change saves");
   check(await banner.isVisible(), "B's successful save doesn't clear A's failure");
@@ -163,7 +179,8 @@ export default async function loan(h) {
   const laptopPage = await h.signIn(laptop, user);
   await laptopPage.goto(`${h.base}/?list=${listId}`); // this user is in two lists now
   await laptopPage.getByRole("heading", { name: "Our rigs" }).waitFor();
-  await laptopPage.getByLabel("Down").selectOption({ label: "$40k" });
+  await openLoan(laptopPage);
+  await laptopPage.getByLabel(/^Down/i).selectOption({ label: "$40k" });
   await sleep(1500);
   check(Number((await prefsOf(listId))?.down) === 40000, "laptop's change saved");
   await laptop.close();

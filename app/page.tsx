@@ -5,10 +5,13 @@ import { resolveCurrentList } from "@/lib/lists";
 import { loadListData, type ListData } from "@/lib/list-data";
 import { ListView } from "@/app/_list/list-view";
 import { PageColumn } from "@/app/_ui/page-column";
+import { Band, bandViewport } from "@/app/_ui/band";
+
+export const viewport = bandViewport;
 
 export default function Home({ searchParams }: PageProps<"/">) {
   return (
-    <PageColumn>
+    <PageColumn width="list">
       <Suspense fallback={<ListSkeleton />}>
         <CurrentListView searchParams={searchParams} />
       </Suspense>
@@ -45,11 +48,13 @@ async function CurrentListView({ searchParams }: { searchParams: PageProps<"/">[
 function ListSkeleton() {
   return (
     <div aria-busy="true" aria-label="Loading your list" className="flex flex-col gap-4">
-      <div className="h-9 w-40 animate-pulse rounded-lg bg-line" />
-      <div className="h-10 animate-pulse rounded-xl bg-line" />
-      {[0, 1, 2].map((i) => (
-        <div key={i} className="h-48 animate-pulse rounded-xl bg-surface" />
-      ))}
+      {/* The band (list-hero.tsx), same height, so nothing jumps when it loads. */}
+      <Band as="div" className="h-44" />
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className={`h-48 animate-pulse rounded-2xl bg-surface ${i === 3 ? "hidden lg:block" : ""}`} />
+        ))}
+      </div>
     </div>
   );
 }

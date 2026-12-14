@@ -7,13 +7,23 @@ import { activeRigsPerGroup } from "@/lib/sections";
 import { contentVersion } from "@/lib/content-version";
 import type { Criterion, Group, Status } from "@/lib/rig-types";
 import { PageColumn } from "@/app/_ui/page-column";
+import { Band, bandViewport } from "@/app/_ui/band";
 import { SettingsView, type SettingsData } from "./settings-view";
 import type { Invite, Person } from "./people";
 
+export const viewport = bandViewport;
+
 export default function SettingsPage({ searchParams }: PageProps<"/settings">) {
   return (
-    <PageColumn>
-      <Suspense fallback={<div aria-busy="true" className="h-64 animate-pulse rounded-xl bg-surface" />}>
+    <PageColumn width="form">
+      <Suspense
+        fallback={
+          <div aria-busy="true" aria-label="Loading settings" className="flex flex-col gap-4">
+            <Band as="div" className="h-44" />
+            <div className="h-64 animate-pulse rounded-2xl bg-surface" />
+          </div>
+        }
+      >
         <Settings searchParams={searchParams} />
       </Suspense>
     </PageColumn>

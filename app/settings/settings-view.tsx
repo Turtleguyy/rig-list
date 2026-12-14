@@ -14,7 +14,8 @@ import { signOut } from "@/app/auth/actions";
 import { clearSnapshot } from "@/lib/offline/snapshot";
 import { outbox } from "@/lib/offline/outbox-store";
 import { People, type Invite, type Person } from "./people";
-
+import { Section } from "./section";
+import { Band } from "@/app/_ui/band";
 
 export type SettingsData = {
   list: { id: string; name: string; context: string };
@@ -201,18 +202,29 @@ export function SettingsView({ data }: { data: SettingsData }) {
 
   return (
     <>
-      <header className="flex items-center gap-2">
+      <Band className="flex flex-col gap-4 pb-6">
         <Link
           href={listPath(listId)}
-          className="-ml-1 flex h-11 items-center rounded-xl px-2 text-base text-accent"
+          className="flex h-11 w-fit items-center rounded-full border border-band-ink/30 bg-band-ink/10 px-4 text-base font-medium transition-colors hover:bg-band-ink/20"
         >
           ← Back to the list
         </Link>
-      </header>
-      <h1 className="text-2xl font-semibold tracking-tight">List settings</h1>
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="text-[0.6875rem] font-semibold tracking-[0.18em] wrap-anywhere uppercase opacity-70">
+            {name.trim() || data.list.name}
+          </p>
+          <h1 className="text-[1.75rem] leading-tight font-bold tracking-tight">List settings</h1>
+          <p className="text-sm opacity-80">
+            {[
+              countLine(criteria.length, "criterion", "criteria"),
+              countLine(groups.length, "group", "groups"),
+              countLine(data.people.length, "person", "people"),
+            ].join(" · ")}
+          </p>
+        </div>
+      </Band>
 
-
-      <Card title="List name">
+      <Section title="List name">
         <input
           aria-label="List name"
           value={name}
@@ -224,13 +236,15 @@ export function SettingsView({ data }: { data: SettingsData }) {
           }}
           className={inputClass}
         />
-      </Card>
+      </Section>
 
-      <Card title="What matters to us" id="matters">
+      <Section
+        title="What matters to us"
+        id="matters"
+        hint="Who's shopping, how you'll live in it, and what every rig gets checked against."
+      >
         <label className="flex flex-col gap-1">
-          <span className="text-sm text-muted">
-            Who&apos;s shopping and how you&apos;ll live in it. The AI reads this for every rig.
-          </span>
+          <span className="text-sm font-medium">About us</span>
           <textarea
             defaultValue={data.list.context}
             onBlur={(e) => saveListField("context", e.currentTarget.value.trim())}
@@ -240,7 +254,9 @@ export function SettingsView({ data }: { data: SettingsData }) {
           />
         </label>
 
-        <h3 className="mt-2 text-base font-semibold">Criteria</h3>
+        <span className="text-xs text-muted">The AI reads this for every rig.</span>
+
+        <h3 className="mt-2 border-t border-line pt-4 text-base font-semibold">Criteria</h3>
         {criteria.length === 0 ? (
           <p className="text-sm text-muted">
             Add your must-haves and nice-to-haves. Every card answers them at a glance.
@@ -248,7 +264,7 @@ export function SettingsView({ data }: { data: SettingsData }) {
         ) : null}
         <ol className="flex flex-col gap-3">
           {criteria.map((c, i) => (
-            <li key={c.id} className="flex flex-col gap-2 rounded-xl border border-line p-3">
+            <li key={c.id} className="flex flex-col gap-2 rounded-xl bg-sunken p-3">
               <div className="flex items-center gap-2">
                 <input
                   aria-label="Criterion name"
@@ -289,10 +305,9 @@ export function SettingsView({ data }: { data: SettingsData }) {
           ))}
         </ol>
         <AddCriterion onAdd={addCriterion} />
-      </Card>
+      </Section>
 
-      <Card title="Groups">
-        <p className="text-sm text-muted">Shown in this order on the list, above “Everything else”.</p>
+      <Section title="Groups" hint="Shown in this order on the list, above “Everything else”.">
         <ol className="flex flex-col gap-2">
           {groups.map((g, i) => (
             <li key={g.id} className="flex items-center gap-2">
@@ -319,16 +334,19 @@ export function SettingsView({ data }: { data: SettingsData }) {
           ))}
         </ol>
         <AddRow placeholder="New group, e.g. Two bedrooms" button="Add group" onAdd={addGroup} />
-      </Card>
+      </Section>
 
       <People listId={listId} me={data.me} people={data.people} invites={data.invites} />
 
       {/* The copy of the list kept for offline use goes with the session. */}
-      <form action={signOut} onSubmit={forgetOnSignOut} className="pt-4">
-        <button type="submit" className={buttonClass("secondary")}>
-          Sign out
-        </button>
-      </form>
+      <Section title="Account">
+        <form action={signOut} onSubmit={forgetOnSignOut} className="flex flex-col gap-2">
+          <button type="submit" className={`${buttonClass("secondary")} w-full text-bad`}>
+            Sign out
+          </button>
+          <p className="text-xs text-muted">Signing out also removes the offline copy of the list from this device.</p>
+        </form>
+      </Section>
 
       <ConfirmSheet
         open={pending !== null}
@@ -362,15 +380,6 @@ export function SettingsView({ data }: { data: SettingsData }) {
 
 function countLine(n: number, one: string, many: string) {
   return n === 1 ? `1 ${one}` : `${n} ${many}`;
-}
-
-function Card({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
-  return (
-    <section id={id} className="flex scroll-mt-4 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
-      <h2 className="text-lg font-semibold">{title}</h2>
-      {children}
-    </section>
-  );
 }
 
 function IconButton({ label, onClick, disabled, children }: {

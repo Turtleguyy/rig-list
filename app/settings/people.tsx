@@ -6,6 +6,7 @@ import { db } from "@/lib/supabase/client";
 import { expectRow, useSaves } from "@/app/_ui/saves";
 import { settle } from "@/lib/save-queue";
 import { ConfirmSheet, buttonClass, inputClass } from "@/app/_ui/sheet";
+import { Section } from "./section";
 
 export type Person = { user_id: string; role: "owner" | "editor"; display_name: string };
 export type Invite = { id: string; token: string; expires_at: string };
@@ -98,8 +99,7 @@ export function People({
   }
 
   return (
-    <section id="people" className="flex scroll-mt-4 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
-      <h2 className="text-lg font-semibold">People</h2>
+    <Section id="people" title="People" hint="Everyone here sees and edits the same list.">
 
       <label className="flex flex-col gap-1">
         <span className="text-sm font-medium">Your name</span>
@@ -119,12 +119,20 @@ export function People({
 
       <ul className="flex flex-col divide-y divide-line" aria-label="In this list">
         {people.map((p) => (
-          <li key={p.user_id} className="flex min-h-11 items-center gap-2 py-1">
+          <li key={p.user_id} className="flex min-h-14 items-center gap-3 py-1.5">
+            <span
+              aria-hidden="true"
+              className="flex size-9 shrink-0 items-center justify-center rounded-full bg-band text-sm font-semibold text-band-ink"
+            >
+              {initial(p.display_name)}
+            </span>
             <span className="min-w-0 flex-1 wrap-anywhere">
               {p.display_name || "Member"}
               {p.user_id === me ? <span className="text-muted"> (you)</span> : null}
             </span>
-            <span className="text-sm text-muted">{p.role === "owner" ? "Owner" : "Member"}</span>
+            <span className="rounded-full bg-sunken px-2 py-0.5 text-xs font-medium text-muted">
+              {p.role === "owner" ? "Owner" : "Member"}
+            </span>
             {isOwner && p.user_id !== me ? (
               <button
                 type="button"
@@ -141,7 +149,7 @@ export function People({
         ))}
       </ul>
 
-      <h3 className="mt-2 text-base font-semibold">Invite links</h3>
+      <h3 className="mt-2 border-t border-line pt-4 text-base font-semibold">Invite links</h3>
       {isOwner ? (
         <>
           <p className="text-sm text-muted">
@@ -180,7 +188,7 @@ export function People({
         onConfirm={() => removing && void remove(removing)}
         onCancel={() => setRemoving(null)}
       />
-    </section>
+    </Section>
   );
 }
 
@@ -192,7 +200,7 @@ function InviteRow({ url, invite, onRevoke }: { url: string; invite: Invite; onR
   const canShare = useSyncExternalStore(noSubscribe, () => typeof navigator.share === "function", () => false);
 
   return (
-    <li className="flex flex-col gap-2 rounded-xl border border-line p-3">
+    <li className="flex flex-col gap-2 rounded-xl bg-sunken p-3">
       <p className="text-sm break-all select-all" aria-label="Invite link">
         {url}
       </p>
@@ -210,7 +218,7 @@ function InviteRow({ url, invite, onRevoke }: { url: string; invite: Invite; onR
               // Clipboard blocked: the link is selectable above.
             }
           }}
-          className="h-11 rounded-lg border border-line px-3 text-base"
+          className="h-11 rounded-lg border border-line bg-surface px-3 text-base"
         >
           {copied ? "Copied ✓" : "Copy link"}
         </button>
@@ -218,7 +226,7 @@ function InviteRow({ url, invite, onRevoke }: { url: string; invite: Invite; onR
           <button
             type="button"
             onClick={() => void navigator.share({ title: "Join our Rig List", url }).catch(() => {})}
-            className="h-11 rounded-lg border border-line px-3 text-base"
+            className="h-11 rounded-lg border border-line bg-surface px-3 text-base"
           >
             Share…
           </button>
@@ -250,4 +258,9 @@ async function settleData<T>(
   } catch (err) {
     return { data: null, error: { message: err instanceof Error ? err.message : String(err) } };
   }
+}
+
+/** First letter of a name for the little avatar ("?" before they've set one). */
+function initial(name: string) {
+  return Array.from(name.trim())[0]?.toUpperCase() ?? "?";
 }
