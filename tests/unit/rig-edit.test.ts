@@ -38,6 +38,7 @@ const rig: Rig = {
         recheck_error: null,
         recheck_started_at: null,
   research_started_at: null,
+  research_progress: null,
   created_at: "2026-01-01",
 };
 

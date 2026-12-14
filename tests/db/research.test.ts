@@ -66,8 +66,13 @@ describe("access", () => {
     expect(
       (await A.client.rpc("apply_research", { p_rig_id: rig, p_started_at: new Date().toISOString(), p_payload: {} })).error,
     ).not.toBeNull();
+    expect(
+      (await A.client.rpc("apply_research_part", { p_rig_id: rig, p_started_at: new Date().toISOString(), p_payload: {} })).error,
+    ).not.toBeNull();
     const set = await A.client.from("rigs").update({ research_status: "done" }).eq("id", rig);
     expect(set.error?.message).toMatch(/permission denied/);
+    const progress = await A.client.from("rigs").update({ research_progress: { at: 1 } }).eq("id", rig);
+    expect(progress.error?.message).toMatch(/permission denied/);
   });
 
   it("a non-member can't see the rig (the route's access check)", async () => {
@@ -229,6 +234,153 @@ describe("apply_research", () => {
     expect((await admin.rpc("fail_research", { p_rig_id: rig, p_started_at: fresh.started_at, p_error: "Boom" })).data).toBe(true);
     const failed = (await admin.from("rigs").select("research_status, research_error").eq("id", rig).single()).data!;
     expect(failed).toEqual({ research_status: "failed", research_error: "Boom" });
+  });
+});
+
+describe("apply_research_part (research in parts)", () => {
+  const part = (rig: string, startedAt: string | undefined, payload: Record<string, unknown>) =>
+    admin.rpc("apply_research_part", { p_rig_id: rig, p_started_at: startedAt, p_payload: payload });
+
+  it("each part lands while the run is still running, in any order, without undoing the others", async () => {
+    const rig = await addRig("2026 Parts Test");
+    const c = await claim(rig);
+
+    // Listings first: price and the For sale lines.
+    const listings = await part(rig, c.started_at, {
+      fields: { price: { value: 66995, source_url: "https://dealer.example/1" } },
+      sections: ["For sale"],
+      details: [
+        { section: "For sale", label: "Price", value: "$66,995 street", source_url: "https://dealer.example/1" },
+        { section: "Full specs", label: "Tanks", value: "not this part's section", source_url: null },
+      ],
+    });
+    expect(listings.error).toBeNull();
+    expect(listings.data.ok).toBe(true);
+    const row = (await admin.from("rigs").select("price, research_status").eq("id", rig).single()).data!;
+    expect({ ...row, price: Number(row.price) }).toEqual({ price: 66995, research_status: "running" });
+
+    // Then the specs: their own sections, and an answer.
+    await part(rig, c.started_at, {
+      fields: { dry_weight_lb: { value: 14995, source_url: "https://maker.example/1" } },
+      criteria: [{ criterion_id: criterion, result: "yes", note: "Bunk room w/ door", source_url: "https://maker.example/1" }],
+      sections: ["Full specs", "Truck & payload", "A/C"],
+      details: [{ section: "Full specs", label: "Tanks", value: "Fresh 87 gal", source_url: "https://maker.example/1" }],
+    });
+    const lines = (await admin.from("rig_details").select("section, label, value").eq("rig_id", rig).order("position")).data!;
+    expect(lines).toEqual([
+      { section: "For sale", label: "Price", value: "$66,995 street" },
+      { section: "Full specs", label: "Tanks", value: "Fresh 87 gal" },
+    ]);
+    const meta = (await admin.from("rig_field_meta").select("field, origin, verified").eq("rig_id", rig).order("field")).data!;
+    expect(meta).toEqual([
+      { field: "dry_weight_lb", origin: "ai", verified: false },
+      { field: "price", origin: "ai", verified: false },
+    ]);
+
+    // The verdict step ends it, and clears the progress line.
+    await admin.from("rigs").update({ research_progress: { at: 1, steps: {}, now: "Reading x" } }).eq("id", rig);
+    const done = await part(rig, c.started_at, {
+      fields: { verdict: { value: "Solid.", source_url: null }, tone: { value: "win", source_url: null } },
+      criteria: [{ criterion_id: criterion, result: "yes", note: "Bunk room w/ door", source_url: "https://maker.example/1" }],
+      finish: true,
+      error: null,
+    });
+    expect(done.data.ok).toBe(true);
+    const end = (await admin.from("rigs").select("verdict, tone, research_status, research_error, researched_at, research_progress").eq("id", rig).single()).data!;
+    expect(end).toMatchObject({ verdict: "Solid.", tone: "win", research_status: "done", research_error: null, research_progress: null });
+    expect(end.researched_at).not.toBeNull();
+    // Nothing writes once it's done.
+    expect((await part(rig, c.started_at, { fields: { master: { value: "late", source_url: "https://x.example" } } })).data).toMatchObject({
+      ok: false,
+      reason: "superseded",
+    });
+  });
+
+  it("never over what's ours; a re-run replaces only that part's AI lines; the last write drops answers it didn't give", async () => {
+    const rig = await addRig("2026 Parts Rerun", { price: 50000 });
+    await A.client.from("rig_field_meta").upsert({ rig_id: rig, field: "price", origin: "user", verified: true }, { onConflict: "rig_id,field" });
+    await A.client.from("rig_details").insert({ rig_id: rig, section: "For sale", label: "Price", value: "ours", origin: "user", verified: true });
+    const first = await claim(rig);
+    await part(rig, first.started_at, {
+      sections: ["Full specs"],
+      details: [{ section: "Full specs", label: "Tanks", value: "old tanks", source_url: null }],
+      criteria: [{ criterion_id: criterion, result: "partial", note: "", source_url: null }],
+    });
+    await part(rig, first.started_at, {
+      sections: ["For sale"],
+      details: [{ section: "For sale", label: "Dealer · Mesa, AZ", value: "$1", source_url: null }],
+      finish: true,
+    });
+
+    const second = await claim(rig);
+    await part(rig, second.started_at, {
+      fields: { price: { value: 99999, source_url: "https://dealer.example/2" } },
+      sections: ["For sale"],
+      details: [
+        { section: "for sale", label: "Price", value: "AI price line", source_url: null }, // we have one: skipped
+        { section: "For sale", label: "Private · Reno, NV", value: "$2", source_url: null },
+      ],
+    });
+    // A line an older run wrote under a section of its own: the last write clears it.
+    const extra = await admin.from("rig_details").insert({ rig_id: rig, section: "Extras", label: "", value: "stale", origin: "ai", verified: false, position: 99 });
+    expect(extra.error).toBeNull();
+    await part(rig, second.started_at, {
+      fields: { verdict: { value: "v", source_url: null } },
+      criteria: [],
+      finish: true,
+      keep_sections: ["Full specs", "Truck & payload", "A/C", "For sale"],
+      error: "Found the specs, but the price search failed",
+    });
+
+    const row = (await admin.from("rigs").select("price, research_status, research_error").eq("id", rig).single()).data!;
+    expect({ ...row, price: Number(row.price) }).toEqual({
+      price: 50000,
+      research_status: "failed",
+      research_error: "Found the specs, but the price search failed",
+    });
+    const lines = (await admin.from("rig_details").select("section, label, value, origin").eq("rig_id", rig).order("section").order("position")).data!;
+    expect(lines).toEqual([
+      { section: "For sale", label: "Price", value: "ours", origin: "user" },
+      { section: "For sale", label: "Private · Reno, NV", value: "$2", origin: "ai" },
+      { section: "Full specs", label: "Tanks", value: "old tanks", origin: "ai" }, // the specs part didn't land this time
+    ]);
+    // The last write gave no answer for the criterion: the old AI answer goes.
+    expect((await admin.from("rig_criteria").select("result").eq("rig_id", rig)).data).toEqual([]);
+  });
+
+  it("a superseded run (timed out and retried) writes no part", async () => {
+    const rig = await addRig("2026 Parts Superseded");
+    const old = await claim(rig);
+    await admin.from("rigs").update({ research_started_at: new Date(Date.now() - 7 * 60_000).toISOString() }).eq("id", rig);
+    const fresh = await claim(rig);
+    expect(fresh.ok).toBe(true);
+    const late = await part(rig, old.started_at, {
+      fields: { master: { value: "late", source_url: "https://x.example" } },
+      sections: ["Full specs"],
+      details: [{ section: "Full specs", label: "Tanks", value: "late", source_url: null }],
+    });
+    expect(late.data).toMatchObject({ ok: false, reason: "superseded" });
+    const row = (await admin.from("rigs").select("master, research_status").eq("id", rig).single()).data!;
+    expect(row).toEqual({ master: null, research_status: "running" });
+    expect((await admin.from("rig_details").select("id").eq("rig_id", rig)).data).toEqual([]);
+  });
+
+  it("the progress line is written only to the live run (the job's guard)", async () => {
+    const rig = await addRig("2026 Progress Guard");
+    const c = await claim(rig);
+    const write = (startedAt: string | undefined) =>
+      admin
+        .from("rigs")
+        .update({ research_progress: { at: 2, now: "Reading x" } })
+        .eq("id", rig)
+        .eq("research_status", "running")
+        .eq("research_started_at", startedAt)
+        .select("id");
+    expect((await write(new Date(Date.now() - 60_000).toISOString())).data).toEqual([]);
+    expect((await write(c.started_at)).data).toEqual([{ id: rig }]);
+    // The members' phones read it with the rig.
+    const seen = (await A.client.from("rigs").select("research_progress").eq("id", rig).single()).data!;
+    expect(seen.research_progress).toEqual({ at: 2, now: "Reading x" });
   });
 });
 

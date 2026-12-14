@@ -26,6 +26,7 @@ import { MARKS } from "./marks";
 import type { RigPatch } from "@/lib/rig-edit";
 import { assumptionsLine, computeLoan, type LoanTerms } from "@/lib/loan";
 import { researchView } from "@/lib/research-status";
+import { RESEARCH_STEPS, STEP_LABELS, readProgress, type ResearchProgress, type StepState } from "@/lib/research/progress";
 import { answerView, needsRecheck, recheckView } from "@/lib/recheck/rules";
 import { Highlights } from "./highlights";
 import { AiValue, DetailSheet, SourceSheet, UnverifiedTag, type SourceItem } from "./sources";
@@ -272,6 +273,7 @@ export function RigCard({
             <span className="h-2 w-2 rounded-full bg-accent motion-safe:animate-pulse" aria-hidden="true" />
             {research.label}
           </p>
+          <ResearchSteps progress={readProgress(rig.research_progress)} />
           {!rig.verdict ? (
             <div className="flex flex-col gap-1.5" aria-hidden="true">
               <span className="h-3 w-4/5 rounded bg-line motion-safe:animate-pulse" />
@@ -898,6 +900,44 @@ function Measurements({
           </ul>
         </div>
       ))}
+    </div>
+  );
+}
+
+const STEP_MARK: Record<StepState, string> = { done: "✓", failed: "✕", working: "", waiting: "" };
+const STEP_SAY: Record<StepState, string> = { done: "found", failed: "failed", working: "working", waiting: "waiting" };
+const STEP_CLASS: Record<StepState, string> = {
+  done: "border-accent/40 bg-accent/10 text-foreground",
+  failed: "border-bad/40 text-bad",
+  working: "border-line text-foreground",
+  waiting: "border-line text-muted",
+};
+
+/** A running research run's parts, as they land, and what it's doing right now. */
+function ResearchSteps({ progress }: { progress: ResearchProgress | null }) {
+  if (!progress) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <ul aria-label="Research steps" className="flex flex-wrap gap-1.5">
+        {RESEARCH_STEPS.map((step) => {
+          const state = progress.steps[step];
+          return (
+            <li
+              key={step}
+              aria-label={`${STEP_LABELS[step]}: ${STEP_SAY[state]}`}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${STEP_CLASS[state]}`}
+            >
+              {state === "working" ? (
+                <span className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse" aria-hidden="true" />
+              ) : STEP_MARK[state] ? (
+                <span aria-hidden="true">{STEP_MARK[state]}</span>
+              ) : null}
+              {STEP_LABELS[step]}
+            </li>
+          );
+        })}
+      </ul>
+      {progress.now ? <p className="text-sm wrap-anywhere text-muted">{progress.now}</p> : null}
     </div>
   );
 }

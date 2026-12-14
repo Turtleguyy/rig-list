@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { concernsList, matchesScreen, pairKey, type Change, type OnScreen } from "@/lib/live";
+import { concernsList, matchesScreen, pairKey, progressOnly, type Change, type OnScreen } from "@/lib/live";
 
 const rig = { id: "r1", list_id: "L", status: "New", price: 66995, tour_urls: ["a"], research_status: "done", photo_url: "x" };
 const screen: OnScreen = {
@@ -89,5 +89,28 @@ describe("matchesScreen", () => {
     expect(matchesScreen({ tour_urls: ["a"], note: null }, { tour_urls: ["a"], note: undefined })).toBe(true);
     expect(matchesScreen({ tour_urls: ["a", "b"] }, { tour_urls: ["a"] })).toBe(false);
     expect(matchesScreen({}, undefined)).toBe(false);
+  });
+});
+
+describe("progressOnly", () => {
+  const running = { ...rig, research_status: "running", research_progress: { at: 1, now: "Searching for listings…" } };
+  const on: OnScreen = { ...screen, rigs: new Map([["r1", running]]) };
+  const next = { at: 2, now: "Reading grandesignrv.com…" };
+
+  it("a research progress line alone is patched in, not a re-read of the list", () => {
+    const c = change("rigs", "UPDATE", { ...running, research_progress: next, updated_at: "2026-12-14T10:00:00+00:00" });
+    expect(progressOnly(c, on)).toBe(true);
+  });
+
+  it("a part landing (new values) is a re-read, progress or not", () => {
+    expect(progressOnly(change("rigs", "UPDATE", { ...running, research_progress: next, price: 1 }), on)).toBe(false);
+    expect(concernsList(change("rigs", "UPDATE", { ...running, research_progress: next, price: 1 }), on)).toBe(true);
+  });
+
+  it("not for the same progress again, another list, an unknown rig or other tables", () => {
+    expect(progressOnly(change("rigs", "UPDATE", running), on)).toBe(false);
+    expect(progressOnly(change("rigs", "UPDATE", { ...running, list_id: "other", research_progress: next }), on)).toBe(false);
+    expect(progressOnly(change("rigs", "UPDATE", { ...running, id: "r9", research_progress: next }), on)).toBe(false);
+    expect(progressOnly(change("rig_details", "UPDATE", { id: "d1", rig_id: "r1", research_progress: next }), on)).toBe(false);
   });
 });

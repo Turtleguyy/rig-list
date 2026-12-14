@@ -28,20 +28,30 @@ export type Claimed = { rig_id: string; run_id: string };
 
 type Usage = { input: number; output: number };
 
-async function judge(prompt: string, signal: AbortSignal): Promise<{ ok: true; wire: RecheckWire; usage: Usage } | { ok: false; error: string; usage: Usage }> {
+export type JudgeOutcome = { ok: true; wire: RecheckWire; usage: Usage } | { ok: false; error: string; usage: Usage };
+
+/**
+ * Judges one rig from its stored facts (no web access). The re-check uses
+ * Haiku; a research run's verdict step uses its own model.
+ */
+export async function judge(
+  prompt: string,
+  signal: AbortSignal,
+  opts: { model?: string; effort?: "low" | "medium" | "high"; timeoutMs?: number } = {},
+): Promise<JudgeOutcome> {
   const client = new Anthropic();
   const usage = { input: 0, output: 0 };
   try {
     const message = await client.messages.parse(
       {
-        model: RECHECK_MODEL,
+        model: opts.model ?? RECHECK_MODEL,
         max_tokens: 8000,
-        output_config: { effort: "medium", format: zodOutputFormat(RecheckWire) },
+        output_config: { effort: opts.effort ?? "medium", format: zodOutputFormat(RecheckWire) },
         // Cached across the rigs of one re-check.
         system: [{ type: "text", text: RECHECK_SYSTEM, cache_control: { type: "ephemeral" } }],
         messages: [{ role: "user", content: prompt }],
       },
-      { timeout: CALL_TIMEOUT_MS, maxRetries: 1, signal },
+      { timeout: opts.timeoutMs ?? CALL_TIMEOUT_MS, maxRetries: 1, signal },
     );
     usage.input = message.usage.input_tokens + (message.usage.cache_read_input_tokens ?? 0) + (message.usage.cache_creation_input_tokens ?? 0);
     usage.output = message.usage.output_tokens;
@@ -54,6 +64,47 @@ async function judge(prompt: string, signal: AbortSignal): Promise<{ ok: true; w
     const error = describeApiError(err, signal.aborted);
     return { ok: false, error: error === TIMED_OUT ? RECHECK_TIMED_OUT : error, usage };
   }
+}
+
+export type ShortCriterion = RevisedCriterion & { shortId: string };
+
+/**
+ * Reads what's stored about a rig (card values, detail lines, measurements,
+ * answers, highlights) and builds the judging prompt. `researched`: a
+ * research run's own answers, shown to the judge as such.
+ */
+export async function loadFacts(
+  db: SupabaseClient,
+  rigId: string,
+  context: string,
+  criteria: readonly ShortCriterion[],
+  researched?: ReadonlyMap<string, Pick<RigCriterion, "result" | "note">>,
+): Promise<{ ok: true; prompt: string; decided: Map<string, Pick<RigCriterion, "criterion_id" | "result" | "note" | "origin">> } | { ok: false; error: string }> {
+  const [rig, details, measurements, answers, highlights] = await Promise.all([
+    db.from("rigs").select(RIG_COLUMNS).eq("id", rigId).single(),
+    db.from("rig_details").select("section, label, value, position").eq("rig_id", rigId).order("section").order("position"),
+    db.from("rig_measurements").select("area, dimension, value_in, note, source").eq("rig_id", rigId),
+    db.from("rig_criteria").select("criterion_id, result, note, origin").eq("rig_id", rigId),
+    db.from("rig_highlights").select("text, pinned").eq("rig_id", rigId).eq("dismissed", false).order("pinned", { ascending: false }),
+  ]);
+  const error = rig.error ?? details.error ?? measurements.error ?? answers.error ?? highlights.error;
+  if (error) return { ok: false, error: error.message };
+  const decided = new Map(
+    (answers.data as Pick<RigCriterion, "criterion_id" | "result" | "note" | "origin">[])
+      .filter((a) => a.origin === "user")
+      .map((a) => [a.criterion_id, a]),
+  );
+  const prompt = recheckPrompt({
+    rig: rig.data as unknown as Rig,
+    context,
+    criteria,
+    decided,
+    researched,
+    details: details.data as Pick<RigDetail, "section" | "label" | "value">[],
+    measurements: (measurements.data as Measurement[]).map((m) => ({ ...m, value_in: Number(m.value_in) })),
+    highlights: (highlights.data ?? []).map((h) => h.text as string),
+  });
+  return { ok: true, prompt, decided };
 }
 
 /**
@@ -101,33 +152,13 @@ export async function runRecheck(
       return fail(rigId, "Re-check ran out of time before this rig. Tap Retry.");
     }
     try {
-      const [rig, details, measurements, answers, highlights] = await Promise.all([
-        db.from("rigs").select(RIG_COLUMNS).eq("id", rigId).single(),
-        db.from("rig_details").select("section, label, value, position").eq("rig_id", rigId).order("section").order("position"),
-        db.from("rig_measurements").select("area, dimension, value_in, note, source").eq("rig_id", rigId),
-        db.from("rig_criteria").select("criterion_id, result, note, origin").eq("rig_id", rigId),
-        db.from("rig_highlights").select("text, pinned").eq("rig_id", rigId).eq("dismissed", false).order("pinned", { ascending: false }),
-      ]);
-      const error = rig.error ?? details.error ?? measurements.error ?? answers.error ?? highlights.error;
-      if (error) {
+      const facts = await loadFacts(db, rigId, list.data?.context ?? "", shortCriteria);
+      if (!facts.ok) {
         failed++;
-        console.error(`recheck ${rigId}: load: ${error.message}`);
+        console.error(`recheck ${rigId}: load: ${facts.error}`);
         return fail(rigId, "Couldn't load the rig to re-check.");
       }
-      const decided = new Map(
-        (answers.data as Pick<RigCriterion, "criterion_id" | "result" | "note" | "origin">[])
-          .filter((a) => a.origin === "user")
-          .map((a) => [a.criterion_id, a]),
-      );
-      const prompt = recheckPrompt({
-        rig: rig.data as unknown as Rig,
-        context: list.data?.context ?? "",
-        criteria: shortCriteria,
-        decided,
-        details: details.data as Pick<RigDetail, "section" | "label" | "value">[],
-        measurements: (measurements.data as Measurement[]).map((m) => ({ ...m, value_in: Number(m.value_in) })),
-        highlights: (highlights.data ?? []).map((h) => h.text as string),
-      });
+      const { prompt, decided } = facts;
 
       const outcome = await judge(prompt, AbortSignal.timeout(Math.min(CALL_TIMEOUT_MS, left - 5_000)));
       totals.input += outcome.usage.input;

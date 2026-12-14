@@ -46,6 +46,8 @@ export type Rig = {
   research_status: ResearchStatus;
   research_error: string | null;
   research_started_at: string | null;
+  /** What a running research run is doing (lib/research/progress.ts); null otherwise. */
+  research_progress: unknown;
   /** The re-check job (server-only, like research_*). */
   recheck_status: "running" | "failed" | null;
   recheck_error: string | null;
@@ -127,4 +129,4 @@ export type Member = { user_id: string; display_name: string };
 export type RigGroupMap = Record<string, string>;
 
 export const RIG_COLUMNS =
-  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, photo_path, photo_source_url, master, verdict, tone, status, research_status, research_error, research_started_at, recheck_status, recheck_error, recheck_started_at, created_at";
+  "id, list_id, name_raw, year, make, model, type, price, location, seller, listing_urls, tour_urls, found_tour_urls, length_ft, dry_weight_lb, gvwr_lb, pin_weight_lb, sleeps, truck_class, photo_path, photo_source_url, master, verdict, tone, status, research_status, research_error, research_started_at, research_progress, recheck_status, recheck_error, recheck_started_at, created_at";

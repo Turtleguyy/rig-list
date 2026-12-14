@@ -35,6 +35,7 @@ import type { LoanTerms } from "@/lib/loan";
 import { acknowledge, localChange, mergeFreshPrefs, type LoanSync } from "@/lib/loan-sync";
 import { startResearch } from "@/lib/research-client";
 import { awaitingResearch } from "@/lib/research-status";
+import { keepNewerProgress } from "@/lib/research/progress";
 import { serverNow, syncServerClock } from "@/lib/server-clock";
 import { removePhoto } from "./actions";
 import type { Measurement, MeasurementDraft, ParsedRow } from "@/lib/measurements";
@@ -55,7 +56,7 @@ import { capture } from "@/lib/analytics";
 import { startRecheck } from "@/lib/recheck-client";
 import { recheckView } from "@/lib/recheck/rules";
 import { MAX_SKIPPED_READS, mayPredateWrite } from "@/lib/stale-read";
-import { LIST_FILTER, LIVE_TABLES, concernsList, pairKey, type Change, type OnScreen } from "@/lib/live";
+import { LIST_FILTER, LIVE_TABLES, concernsList, pairKey, progressOnly, type Change, type OnScreen } from "@/lib/live";
 
 /** Outbox items being sent right now ("key@seq"), so a flush never sends one twice at once. */
 const sending = new Set<string>();
@@ -252,7 +253,7 @@ export function ListView({
       const queued = applyQueued({ ...merged, ...measured }, items, me, list.id);
       queued.measurements = queued.measurements.filter((m) => !deletedMeasurements.has(m.id));
       queued.drafts = queued.drafts.filter((d) => !discardedDrafts.has(d.id));
-      setRigs(withStartFailures(queued.rigs));
+      setRigs(keepNewerProgress(withStartFailures(queued.rigs), rigs));
       setRigGroups(merged.rigGroups);
       setRigCriteria(merged.rigCriteria);
       setDetails(merged.details);
@@ -355,7 +356,11 @@ export function ListView({
           new: (payload.new ?? {}) as Record<string, unknown>,
           old: (payload.old ?? {}) as Record<string, unknown>,
         };
-        if (screenRef.current && concernsList(change, screenRef.current)) refresh();
+        if (!screenRef.current) return;
+        if (progressOnly(change, screenRef.current)) {
+          const { id, research_progress } = change.new;
+          setRigs((prev) => prev.map((r) => (r.id === id ? { ...r, research_progress } : r)));
+        } else if (concernsList(change, screenRef.current)) refresh();
       }),
     );
     // The socket must carry the user's token before joining: without it the
@@ -475,6 +480,7 @@ export function ListView({
         research_status: "running",
         research_error: null,
         research_started_at: new Date(serverNow()).toISOString(),
+        research_progress: null,
       });
       const outcome = await startResearch(rigId);
       if (outcome.ok) return;
@@ -1101,6 +1107,7 @@ export function ListView({
         recheck_error: null,
         recheck_started_at: null,
         research_started_at: null,
+        research_progress: null,
         created_at: new Date(serverNow()).toISOString(), // the server sets its own; this is close
         ...row,
       };

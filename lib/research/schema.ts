@@ -1,20 +1,18 @@
-// What a research run must return.
+// What each part of a research run must return.
 //
-// Two layers: `ResearchWire` is what the model is constrained to (structured
-// outputs allow at most 16 nullable/union parameters, so card values travel
-// as {field, value, source_url} rows of strings), and `parseResearch` turns
-// it into typed values. Anything that doesn't validate fails the whole job:
-// nothing partial is ever written.
+// Two layers: the *Wire schemas are what the model is constrained to
+// (structured outputs allow at most 16 nullable/union parameters, so card
+// values travel as {field, value, source_url} rows of strings), and the
+// parse* functions turn them into typed values. Anything in a part that
+// doesn't validate fails that part: nothing partial is ever written from it.
 import { z } from "zod";
 
-export const CARD_FIELDS = [
+/** The card fields the specs part looks up. */
+export const SPEC_FIELDS = [
   "year",
   "make",
   "model",
   "type",
-  "price",
-  "location",
-  "seller",
   "length_ft",
   "dry_weight_lb",
   "gvwr_lb",
@@ -23,36 +21,39 @@ export const CARD_FIELDS = [
   "truck_class",
   "master",
 ] as const;
+/** The card fields the listings part looks up. */
+export const LISTING_FIELDS = ["price", "location", "seller"] as const;
+
+export const CARD_FIELDS = [...SPEC_FIELDS, ...LISTING_FIELDS] as const;
 export type CardField = (typeof CARD_FIELDS)[number];
 
 const TRUCK_CLASSES = ["half", "3/4", "1-ton", "1-ton dually"] as const;
 
-export const ResearchWire = z.object({
+const CriteriaWire = z.array(
+  z.object({
+    criterion_id: z.string(),
+    result: z.enum(["yes", "partial", "no", "unknown"]),
+    note: z.string().describe("Short, e.g. \"Rear bunk room w/ door, ~6'5\" × 8'\""),
+    source_url: z.string().nullable(),
+  }),
+);
+
+export const SpecsWire = z.object({
   card: z
     .array(
       z.object({
-        field: z.enum(CARD_FIELDS),
+        field: z.enum(SPEC_FIELDS),
         value: z.string(),
         source_url: z.string(),
       }),
     )
     .describe(
       "One row per card field you found; leave out a field you couldn't source. Numbers as plain digits. " +
-        "type e.g. \"Fifth wheel\"; price = posted street price in USD from the best current listing; " +
-        "location = \"City, ST\" of that listing; seller = \"Dealer\" or \"Private\"; pin_weight_lb = dry pin weight; " +
+        'type e.g. "Fifth wheel"; pin_weight_lb = dry pin weight; ' +
         `truck_class = smallest class that safely tows it loaded, one of ${TRUCK_CLASSES.map((t) => `"${t}"`).join(", ")}; ` +
         'master = master bedroom location and bed, e.g. "Front, king".',
     ),
-  verdict: z.string().describe("One or two sentences. Lead with any failed must-have."),
-  tone: z.enum(["win", "maybe", "no"]),
-  criteria: z.array(
-    z.object({
-      criterion_id: z.string(),
-      result: z.enum(["yes", "partial", "no", "unknown"]),
-      note: z.string().describe("Short, e.g. \"Rear bunk room w/ door, ~6'5\" × 8'\""),
-      source_url: z.string().nullable(),
-    }),
-  ),
+  criteria: CriteriaWire,
   details: z.array(
     z.object({
       section: z.string(),
@@ -61,6 +62,28 @@ export const ResearchWire = z.object({
       source_url: z.string().nullable(),
     }),
   ),
+  manufacturer_url: z.string().nullable().describe("The manufacturer's product page for this exact model"),
+});
+export type SpecsWire = z.infer<typeof SpecsWire>;
+
+export const ListingsWire = z.object({
+  card: z
+    .array(
+      z.object({
+        field: z.enum(LISTING_FIELDS),
+        value: z.string(),
+        source_url: z.string(),
+      }),
+    )
+    .describe(
+      "One row per field you found; leave out a field you couldn't source. " +
+        "price = posted street price in USD from the best current listing, plain digits; " +
+        'location = "City, ST" of that listing; seller = "Dealer" or "Private".',
+    ),
+  price_line: z
+    .object({ value: z.string(), source_url: z.string() })
+    .nullable()
+    .describe("One short line on the price and where it's from, or null if you found no price"),
   listings: z
     .array(
       z.object({
@@ -72,10 +95,8 @@ export const ResearchWire = z.object({
       }),
     )
     .describe("Up to 5 current for-sale listings, cheapest first"),
-  found_tour_url: z.string().nullable(),
-  manufacturer_url: z.string().nullable().describe("The manufacturer's product page for this exact model"),
 });
-export type ResearchWire = z.infer<typeof ResearchWire>;
+export type ListingsWire = z.infer<typeof ListingsWire>;
 
 export type CardValues = {
   year: number;
@@ -96,7 +117,8 @@ export type CardValues = {
 
 export type SourcedCard = { [F in CardField]?: { value: CardValues[F]; source_url: string } };
 
-export type ResearchResult = Omit<ResearchWire, "card"> & { card: SourcedCard };
+export type SpecsResult = Omit<SpecsWire, "card"> & { card: SourcedCard };
+export type ListingsResult = Omit<ListingsWire, "card"> & { card: SourcedCard };
 
 const NUMBER_FIELDS: ReadonlySet<CardField> = new Set([
   "year",
@@ -126,15 +148,17 @@ export function isHttpUrl(raw: string | null | undefined): raw is string {
   }
 }
 
-/** Validates the model's JSON. Returns the typed result, or why it was rejected. */
-export function parseResearch(json: unknown): { ok: true; result: ResearchResult } | { ok: false; error: string } {
-  const wire = ResearchWire.safeParse(json);
-  if (!wire.success) {
-    const issue = wire.error.issues[0];
-    return { ok: false, error: `${issue?.path.join(".") || "answer"}: ${issue?.message ?? "invalid"}` };
-  }
+export type Parsed<T> = { ok: true; result: T } | { ok: false; error: string };
+
+function firstIssue(error: z.ZodError): string {
+  const issue = error.issues[0];
+  return `${issue?.path.join(".") || "answer"}: ${issue?.message ?? "invalid"}`;
+}
+
+/** Card rows into typed values. One bad value rejects the whole part. */
+function parseCard(rows: readonly { field: CardField; value: string; source_url: string }[]): Parsed<SourcedCard> {
   const card: Record<string, { value: unknown; source_url: string }> = {};
-  for (const row of wire.data.card) {
+  for (const row of rows) {
     if (card[row.field]) return { ok: false, error: `card.${row.field}: given twice` };
     if (!isHttpUrl(row.source_url)) return { ok: false, error: `card.${row.field}: no source link` };
     let value: unknown = row.value.trim();
@@ -152,5 +176,23 @@ export function parseResearch(json: unknown): { ok: true; result: ResearchResult
     }
     card[row.field] = { value, source_url: row.source_url };
   }
-  return { ok: true, result: { ...wire.data, card: card as SourcedCard } };
+  return { ok: true, result: card as SourcedCard };
+}
+
+/** Validates the specs part's JSON. Returns the typed result, or why it was rejected. */
+export function parseSpecs(json: unknown): Parsed<SpecsResult> {
+  const wire = SpecsWire.safeParse(json);
+  if (!wire.success) return { ok: false, error: firstIssue(wire.error) };
+  const card = parseCard(wire.data.card);
+  if (!card.ok) return card;
+  return { ok: true, result: { ...wire.data, card: card.result } };
+}
+
+/** Validates the listings part's JSON. */
+export function parseListings(json: unknown): Parsed<ListingsResult> {
+  const wire = ListingsWire.safeParse(json);
+  if (!wire.success) return { ok: false, error: firstIssue(wire.error) };
+  const card = parseCard(wire.data.card);
+  if (!card.ok) return card;
+  return { ok: true, result: { ...wire.data, card: card.result } };
 }

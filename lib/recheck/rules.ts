@@ -151,6 +151,7 @@ For each criterion
 - Unknown when the facts given don't settle it. Never guess or fill gaps from general knowledge.
 - Tape measurements were taken in person by the shoppers. They beat brochure specs and detail lines when they disagree. When a tape measurement decides an answer, cite it in the note with "by tape", e.g. "~ 6′5″ wide by tape".
 - Answers the shoppers already decided are listed as decided: treat them as true, and don't contradict them in the verdict.
+- Answers marked RESEARCHED were just found on the web, with sources: keep them unless the other facts clearly contradict them.
 - Return one answer per criterion id given, using those ids.
 
 Verdict and tone
@@ -180,6 +181,8 @@ export type RecheckInput = {
   criteria: readonly (RevisedCriterion & { shortId: string })[];
   /** Answers that are ours (origin 'user'), by criterion id. */
   decided: ReadonlyMap<string, Pick<RigCriterion, "result" | "note">>;
+  /** A research run's own sourced answers, by criterion id (only from the run that's judging). */
+  researched?: ReadonlyMap<string, Pick<RigCriterion, "result" | "note">>;
   details: readonly Pick<RigDetail, "section" | "label" | "value">[];
   measurements: readonly Pick<Measurement, "area" | "dimension" | "value_in" | "note" | "source">[];
   /** Highlights from the shoppers' notes that weren't dismissed. */
@@ -206,7 +209,10 @@ export function recheckPrompt(input: RecheckInput): string {
   for (const c of input.criteria) {
     const decided = input.decided.get(c.id);
     const head = `- id ${c.shortId} · ${c.kind === "must" ? "MUST-HAVE" : "nice to have"} · ${c.name}: ${c.description || "(no description)"}`;
-    lines.push(decided ? `${head}\n  DECIDED by the shoppers: ${decided.result}${decided.note ? ` (${decided.note})` : ""}` : head);
+    const researched = decided ? undefined : input.researched?.get(c.id);
+    if (decided) lines.push(`${head}\n  DECIDED by the shoppers: ${decided.result}${decided.note ? ` (${decided.note})` : ""}`);
+    else if (researched) lines.push(`${head}\n  RESEARCHED: ${researched.result}${researched.note ? ` (${researched.note})` : ""}`);
+    else lines.push(head);
   }
 
   lines.push("", "Detail lines:");

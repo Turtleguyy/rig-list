@@ -102,6 +102,21 @@ export function matchesScreen(incoming: Row, local: Row | undefined): boolean {
   return true;
 }
 
+/**
+ * A rig update that changes nothing on screen but its research progress
+ * line (written every few seconds while research runs): the card takes the
+ * new line as is, with no re-read of the whole list.
+ */
+export function progressOnly(change: Change, screen: OnScreen): boolean {
+  if (change.table !== "rigs" || change.eventType !== "UPDATE") return false;
+  const local = screen.rigs.get(str(change.new.id) ?? "");
+  if (!local || str(change.new.list_id) !== screen.listId) return false;
+  if (!("research_progress" in change.new) || same(change.new.research_progress, local.research_progress)) return false;
+  const rest = { ...change.new };
+  delete rest.research_progress;
+  return matchesScreen(rest, local);
+}
+
 export function concernsList(change: Change, screen: OnScreen): boolean {
   const del = change.eventType === "DELETE";
   const row = del ? change.old : change.new;
