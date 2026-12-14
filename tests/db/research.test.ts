@@ -1,6 +1,6 @@
 // Slice 5: the research functions, against the live project. A owns list L
 // (with a criterion); C is signed in but not a member. No Claude calls here:
-// apply_research gets a hand-made payload.
+// apply_research_part gets a hand-made payload.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { admin, cleanup, createFixtureInvite, createFixtureList, createSignedInUser } from "./helpers";
@@ -30,6 +30,18 @@ async function addRig(name: string, extra: Record<string, unknown> = {}) {
     .insert({ id, list_id: L, name_raw: name, research_status: "pending", ...extra });
   expect(res.error).toBeNull();
   return id;
+}
+
+/** The sections research's parts own. */
+const SECTIONS = ["Full specs", "Truck & payload", "A/C", "For sale"];
+
+/** A whole run in one write: every section, and the run ends (as the verdict step's write does). */
+function applyWhole(rig: string, startedAt: string | undefined, payload: { criteria?: unknown[] } & Record<string, unknown>) {
+  return admin.rpc("apply_research_part", {
+    p_rig_id: rig,
+    p_started_at: startedAt,
+    p_payload: { ...payload, criteria: payload.criteria ?? [], sections: SECTIONS, keep_sections: SECTIONS, finish: true },
+  });
 }
 
 async function claim(rigId: string, limit = 40) {
@@ -63,9 +75,6 @@ describe("access", () => {
   it("members can't call the research functions or set research state themselves", async () => {
     const rig = await addRig("2026 Access Test");
     expect((await A.client.rpc("claim_research", { p_rig_id: rig, p_daily_limit: 40 })).error).not.toBeNull();
-    expect(
-      (await A.client.rpc("apply_research", { p_rig_id: rig, p_started_at: new Date().toISOString(), p_payload: {} })).error,
-    ).not.toBeNull();
     expect(
       (await A.client.rpc("apply_research_part", { p_rig_id: rig, p_started_at: new Date().toISOString(), p_payload: {} })).error,
     ).not.toBeNull();
@@ -117,7 +126,7 @@ describe("claim_research", () => {
   });
 });
 
-describe("apply_research", () => {
+describe("a whole research run", () => {
   it("never overwrites what we entered, writes the rest as unverified AI values", async () => {
     // We typed the name and the price; A also wrote a Tanks line and answered the criterion.
     const rig = await addRig("2026 Apply Test", { price: 50000 });
@@ -149,7 +158,7 @@ describe("apply_research", () => {
         { section: "Full specs", label: "Power", value: "50 amp", source_url: "https://maker.example/1" },
       ],
     };
-    const res = await admin.rpc("apply_research", { p_rig_id: rig, p_started_at: c.started_at, p_payload: payload });
+    const res = await applyWhole(rig, c.started_at, payload);
     expect(res.error).toBeNull();
     expect(res.data.ok).toBe(true);
 
@@ -185,7 +194,7 @@ describe("apply_research", () => {
       criteria: [{ criterion_id: criterion, result, note: "", source_url: null }],
       details: [{ section: "Full specs", label: "Tanks", value: tanks, source_url: null }],
     });
-    await admin.rpc("apply_research", { p_rig_id: rig, p_started_at: first.started_at, p_payload: payload(15000, "old", "partial") });
+    await applyWhole(rig, first.started_at, payload(15000, "old", "partial"));
 
     // We confirm the GVWR (Confirm makes it ours) and answer the criterion.
     await A.client.from("rig_field_meta").upsert({ rig_id: rig, field: "gvwr_lb", origin: "user", verified: true }, { onConflict: "rig_id,field" });
@@ -198,7 +207,7 @@ describe("apply_research", () => {
     const second = await claim(rig);
     const again = { ...payload(19000, "new", "yes") };
     again.fields.gvwr_lb = { value: 99999, source_url: "https://m.example" };
-    await admin.rpc("apply_research", { p_rig_id: rig, p_started_at: second.started_at, p_payload: again });
+    await applyWhole(rig, second.started_at, again);
 
     const row = (await admin.from("rigs").select("dry_weight_lb, gvwr_lb").eq("id", rig).single()).data!;
     expect(Number(row.dry_weight_lb)).toBe(19000);
@@ -221,11 +230,7 @@ describe("apply_research", () => {
     const fresh = await claim(rig);
     expect(fresh.ok).toBe(true);
 
-    const late = await admin.rpc("apply_research", {
-      p_rig_id: rig,
-      p_started_at: old.started_at,
-      p_payload: { fields: { master: { value: "late", source_url: "https://x.example" } } },
-    });
+    const late = await applyWhole(rig, old.started_at, { fields: { master: { value: "late", source_url: "https://x.example" } } });
     expect(late.data).toMatchObject({ ok: false, reason: "superseded" });
     expect((await admin.rpc("fail_research", { p_rig_id: rig, p_started_at: old.started_at, p_error: "x" })).data).toBe(false);
     const row = (await admin.from("rigs").select("master, research_status").eq("id", rig).single()).data!;
@@ -385,8 +390,7 @@ describe("apply_research_part (research in parts)", () => {
 });
 
 describe("review fixes", () => {
-  const apply = (rig: string, startedAt: string | undefined, payload: unknown) =>
-    admin.rpc("apply_research", { p_rig_id: rig, p_started_at: startedAt, p_payload: payload });
+  const apply = applyWhole;
 
   it("a re-run drops earlier AI answers it didn't give, but never ours", async () => {
     const second = await A.client.from("list_criteria").insert({ list_id: L, name: "Desk", kind: "nice" }).select("id").single();
@@ -462,8 +466,7 @@ describe("review fixes", () => {
 });
 
 describe("review fixes, round 2", () => {
-  const apply = (rig: string, startedAt: string | undefined, payload: unknown) =>
-    admin.rpc("apply_research", { p_rig_id: rig, p_started_at: startedAt, p_payload: payload });
+  const apply = applyWhole;
   const JPEG = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex");
   const files = async (rig: string) =>
     ((await admin.storage.from("rig-photos").list(L, { search: rig })).data ?? []).map((f) => `${L}/${f.name}`);

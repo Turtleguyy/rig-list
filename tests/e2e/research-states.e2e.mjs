@@ -70,10 +70,12 @@ export default async function researchStates(h) {
 
   const claim = need(await admin.rpc("claim_research", { p_rig_id: rigId, p_daily_limit: 1000 }), "claim");
   need(
-    await admin.rpc("apply_research", {
+    await admin.rpc("apply_research_part", {
       p_rig_id: rigId,
       p_started_at: claim.started_at,
       p_payload: {
+        finish: true,
+        sections: ["Full specs"],
         fields: {
           verdict: { value: "Landed while a save was failing on this very rig. The rest of this verdict is folded away under more.", source_url: null },
           tone: { value: "maybe", source_url: null },
