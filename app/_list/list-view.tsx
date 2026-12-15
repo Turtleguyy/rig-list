@@ -36,6 +36,8 @@ import { acknowledge, localChange, mergeFreshPrefs, type LoanSync } from "@/lib/
 import { startResearch } from "@/lib/research-client";
 import { awaitingResearch } from "@/lib/research-status";
 import { keepNewerProgress } from "@/lib/research/progress";
+import { matches, queryWords, searchText } from "@/lib/search";
+import { SearchBar } from "./search-bar";
 import { serverNow, syncServerClock } from "@/lib/server-clock";
 import { removePhoto } from "./actions";
 import type { Measurement, MeasurementDraft, ParsedRow } from "@/lib/measurements";
@@ -276,6 +278,48 @@ export function ListView({
   const [loanOpen, setLoanOpen] = useState(false);
   const isOpen = useCallback((key: string) => open[key] ?? key !== "closed", [open]);
 
+  // Quick search: filters every section (Passed & sold too) as you type.
+  const [query, setQuery] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchWords = useMemo(() => queryWords(query), [query]);
+  const searching = searchWords.length > 0;
+  const searchIndex = useMemo(() => {
+    if (!searching) return null;
+    const groupName = new Map(groups.map((g) => [g.id, g.name]));
+    const extra = new Map<string, string[]>();
+    const add = (rigId: string, text: string) => extra.set(rigId, [...(extra.get(rigId) ?? []), text]);
+    for (const n of notes) add(n.rig_id, n.body);
+    for (const h of highlights) if (!h.dismissed) add(h.rig_id, h.text);
+    return new Map(rigs.map((r) => [r.id, searchText(r, [groupName.get(rigGroups[r.id] ?? ""), ...(extra.get(r.id) ?? [])])]));
+  }, [searching, rigs, groups, rigGroups, notes, highlights]);
+  const shownSections = useMemo(
+    () =>
+      searchIndex
+        ? sections.map((s) => ({ ...s, rigs: s.rigs.filter((r) => matches(searchIndex.get(r.id) ?? "", searchWords)) }))
+        : sections,
+    [sections, searchIndex, searchWords],
+  );
+  const matched = searchIndex ? shownSections.reduce((n, s) => n + s.rigs.length, 0) : 0;
+  const focusSearch = useCallback(() => {
+    const input = searchInput.current;
+    if (!input) return;
+    input.focus(); // in the tap itself, so a phone opens its keyboard
+    input.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, []);
+  // "/" jumps to search (keyboards), unless you're typing somewhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      focusSearch();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [focusSearch]);
+
   const say = useCallback((message: string) => {
     setToast(message);
     clearTimeout(toastTimer.current);
@@ -441,6 +485,7 @@ export function ListView({
       // A rig added this instant isn't in `sections` yet: the caller says where it goes.
       const key = sectionKey ?? sections.find((s) => s.rigs.some((r) => r.id === rigId))?.key;
       if (key && !isOpen(key)) setOpen(key, true);
+      setQuery(""); // a search could be hiding it
       setFlash(rigId);
       setTimeout(() => setFlash((f) => (f === rigId ? null : f)), 2000);
       requestAnimationFrame(() =>
@@ -1160,6 +1205,7 @@ export function ListView({
         summary={summary}
         settingsHref={`/settings?list=${encodeURIComponent(list.id)}`}
         offline={offline}
+        onSearch={focusSearch}
         loan={
           <LoanSummary
             terms={loan}
@@ -1186,6 +1232,10 @@ export function ListView({
       />
       <NotSavedChip failed={failed} prefix={loanKey} label="Loan numbers not saved" />
 
+      {rigs.length ? (
+        <SearchBar value={query} onChange={setQuery} matched={matched} total={rigs.length} inputRef={searchInput} />
+      ) : null}
+
       {criteria.length === 0 && !offline ? (
         <Link
           href={`/settings?list=${encodeURIComponent(list.id)}#matters`}
@@ -1209,8 +1259,10 @@ export function ListView({
         onRecheck={(ids) => void recheck(ids)}
       />
 
-      {sections.map((section) => {
-        const expanded = isOpen(section.key);
+      {shownSections.map((section) => {
+        // While searching, every section with a match is open, and the rest hide.
+        const expanded = searchIndex ? true : isOpen(section.key);
+        if (searchIndex && section.rigs.length === 0) return null;
         if (section.kind === "closed" && section.rigs.length === 0) return null;
         if (section.kind === "ungrouped" && section.rigs.length === 0 && groups.length > 0) return null;
         return (
@@ -1220,7 +1272,8 @@ export function ListView({
               <button
                 type="button"
                 aria-expanded={expanded}
-                onClick={() => setOpen(section.key, !expanded)}
+                onClick={() => (searchIndex ? undefined : setOpen(section.key, !expanded))}
+                disabled={!!searchIndex}
                 className="flex min-h-11 w-full items-center gap-2.5 px-1 text-left"
               >
                 <span

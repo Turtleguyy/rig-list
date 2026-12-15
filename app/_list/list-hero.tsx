@@ -19,6 +19,7 @@ export function ListHero({
   settingsHref,
   offline,
   loan,
+  onSearch,
 }: {
   name: string;
   summary: Summary;
@@ -26,6 +27,8 @@ export function ListHero({
   offline: boolean;
   /** The loan line, at the foot of the band. */
   loan?: ReactNode;
+  /** Goes to the search field (from the compact bar). */
+  onSearch?: () => void;
 }) {
   // Once the band has scrolled away, a thin bar with the list's name stays
   // at the top; tapping it goes back up.
@@ -94,29 +97,47 @@ export function ListHero({
       {/* Bottom of the band: once it's above the screen, show the compact bar. */}
       <div ref={sentinel} aria-hidden="true" className="absolute inset-x-0 bottom-0 h-px" />
     </Band>
-    <button
-      type="button"
-      onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-      aria-label={`${name}: back to top`}
+    <div
       aria-hidden={!compact}
-      tabIndex={compact ? 0 : -1}
       className={`fixed inset-x-0 top-0 z-20 bg-band/95 text-band-ink shadow-md backdrop-blur transition-transform duration-200 ${
         compact ? "translate-y-0" : "pointer-events-none -translate-y-full"
       }`}
       style={{ paddingTop: "env(safe-area-inset-top)" }}
     >
-      <span className="mx-auto flex h-11 max-w-xl items-center gap-2 px-[max(0.75rem,env(safe-area-inset-left))] sm:px-5 lg:max-w-6xl lg:px-8">
-        <span className="min-w-0 flex-1 truncate text-left text-base font-semibold">{name}</span>
-        {summary.lowestActivePrice !== null ? (
-          <span className="shrink-0 text-sm tabular-nums opacity-80">
-            from {formatShortMoney(summary.lowestActivePrice)}
+      <div className="mx-auto flex h-11 max-w-xl items-center px-[max(0.75rem,env(safe-area-inset-left))] sm:px-5 lg:max-w-6xl lg:px-8">
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          aria-label={`${name}: back to top`}
+          tabIndex={compact ? 0 : -1}
+          className="flex h-11 min-w-0 flex-1 items-center gap-2"
+        >
+          <span className="min-w-0 flex-1 truncate text-left text-base font-semibold">{name}</span>
+          {summary.lowestActivePrice !== null ? (
+            <span className="shrink-0 text-sm tabular-nums opacity-80">
+              from {formatShortMoney(summary.lowestActivePrice)}
+            </span>
+          ) : null}
+          <span aria-hidden="true" className="shrink-0 text-sm opacity-80">
+            ↑
           </span>
+        </button>
+        {onSearch ? (
+          <button
+            type="button"
+            onClick={onSearch}
+            aria-label="Search rigs"
+            tabIndex={compact ? 0 : -1}
+            className="-mr-2 ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full hover:bg-band-ink/15"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <circle cx="8.5" cy="8.5" r="5.5" />
+              <path d="m13 13 4.5 4.5" />
+            </svg>
+          </button>
         ) : null}
-        <span aria-hidden="true" className="shrink-0 text-sm opacity-80">
-          ↑
-        </span>
-      </span>
-    </button>
+      </div>
+    </div>
     </>
   );
 }
