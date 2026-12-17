@@ -22,7 +22,11 @@ export function orderGroups<G extends Pick<Group, "position" | "created_at">>(gr
   return [...groups].sort((a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at));
 }
 
+export type Trip = { id: string; list_id: string; name: string; created_at: string };
+export type TripRig = { id: string; trip_id: string; rig_id: string; list_id: string; toured: boolean };
+
 export type Section<R> =
+  | { kind: "trip"; key: string; tripId: string; title: string; rigs: R[] }
   | { kind: "group"; key: string; groupId: string; title: string; rigs: R[] }
   | { kind: "ungrouped"; key: "ungrouped"; title: string; rigs: R[] }
   | { kind: "closed"; key: "closed"; title: string; rigs: R[] };
@@ -36,6 +40,8 @@ export function buildSections<R extends Sortable>(
   rigs: R[],
   groups: Group[],
   rigGroups: RigGroupMap,
+  trips: Trip[] = [],
+  tripRigs: TripRig[] = [],
 ): Section<R>[] {
   const ordered = orderGroups(groups);
   const known = new Set(ordered.map((g) => g.id));
@@ -54,6 +60,13 @@ export function buildSections<R extends Sortable>(
   }
 
   return [
+    ...[...trips].sort((a,b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)).map((trip) => ({
+      kind: "trip" as const,
+      key: `trip:${trip.id}`,
+      tripId: trip.id,
+      title: trip.name,
+      rigs: rigs.filter((r) => tripRigs.some((m) => m.trip_id === trip.id && m.rig_id === r.id)).sort(compareRigs),
+    })),
     ...ordered.map((g) => ({
       kind: "group" as const,
       key: `group:${g.id}`,

@@ -14,7 +14,7 @@ import {
   type RigGroupMap,
   type RigNote,
 } from "./rig-types";
-import { orderGroups } from "./sections";
+import { orderGroups, type Trip, type TripRig } from "./sections";
 import { afterPair, fetchAll, type Row } from "./fetch-all";
 import { parseLoanTerms, type LoanTerms } from "./loan";
 import type { FreshPrefs } from "./loan-sync";
@@ -26,6 +26,8 @@ export type ListData = {
   rigs: Rig[];
   groups: Group[];
   rigGroups: RigGroupMap;
+  trips?: Trip[];
+  tripRigs?: TripRig[];
   criteria: Criterion[];
   rigCriteria: RigCriterion[];
   details: RigDetail[];
@@ -146,6 +148,10 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
     ),
   ]);
 
+  const [trips, tripRigs] = await Promise.all([
+    allById("trips", "id, list_id, name, created_at", "list_id", listId),
+    allById("trip_rigs", "id, trip_id, rig_id, list_id, toured", "list_id", listId),
+  ]);
   const memberIds = members.map((m) => m.user_id as string);
   const profiles = memberIds.length
     ? must("profiles", await supabase.from("profiles").select("id, display_name").in("id", memberIds))
@@ -199,6 +205,8 @@ export async function loadListData(supabase: SupabaseClient, listId: string): Pr
       pin_weight_lb: r.pin_weight_lb === null ? null : Number(r.pin_weight_lb),
       photo_url: r.photo_path ? (photoUrls.get(r.photo_path) ?? null) : null,
     })),
+    trips: trips as Trip[],
+    tripRigs: tripRigs as TripRig[],
     groups: orderGroups(groups as Group[]),
     rigGroups: Object.fromEntries(rigGroups.map((rg) => [rg.rig_id as string, rg.group_id as string])),
     criteria: orderGroups(criteria as Criterion[]), // by position (paged by id)

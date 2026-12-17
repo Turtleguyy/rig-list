@@ -16,6 +16,7 @@ import { useOffline } from "next/offline";
 import { db } from "@/lib/supabase/client";
 import type { ListData } from "@/lib/list-data";
 import type { CriterionResult, FieldMeta, Highlight, Rig, RigCriterion, RigDetail, RigNote, Status } from "@/lib/rig-types";
+import { TripControls, TripMembership } from "./trip-controls";
 import { buildSections, orderGroups, summarize } from "@/lib/sections";
 import { extractYear, findDuplicate, rigTitle } from "@/lib/rig-name";
 import { newId } from "@/lib/uuid";
@@ -272,7 +273,9 @@ export function ListView({
   const [flash, setFlash] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  const sections = useMemo(() => buildSections(rigs, groups, rigGroups), [rigs, groups, rigGroups]);
+  const trips = useMemo(() => data.trips ?? [], [data.trips]);
+  const tripRigs = useMemo(() => data.tripRigs ?? [], [data.tripRigs]);
+  const sections = useMemo(() => buildSections(rigs, groups, rigGroups, trips, tripRigs), [rigs, groups, rigGroups, trips, tripRigs]);
   const myDrafts = useMemo(() => drafts.filter((d) => d.author_id === me), [drafts, me]);
   const summary = useMemo(() => summarize(rigs, groups, rigGroups), [rigs, groups, rigGroups]);
   const [loanOpen, setLoanOpen] = useState(false);
@@ -288,10 +291,11 @@ export function ListView({
     const groupName = new Map(groups.map((g) => [g.id, g.name]));
     const extra = new Map<string, string[]>();
     const add = (rigId: string, text: string) => extra.set(rigId, [...(extra.get(rigId) ?? []), text]);
+    for (const m of tripRigs) { const trip = trips.find((t) => t.id === m.trip_id); if (trip) add(m.rig_id, trip.name); }
     for (const n of notes) add(n.rig_id, n.body);
     for (const h of highlights) if (!h.dismissed) add(h.rig_id, h.text);
     return new Map(rigs.map((r) => [r.id, searchText(r, [groupName.get(rigGroups[r.id] ?? ""), ...(extra.get(r.id) ?? [])])]));
-  }, [searching, rigs, groups, rigGroups, notes, highlights]);
+  }, [searching, rigs, groups, rigGroups, notes, highlights, trips, tripRigs]);
   const shownSections = useMemo(
     () =>
       searchIndex
@@ -299,7 +303,7 @@ export function ListView({
         : sections,
     [sections, searchIndex, searchWords],
   );
-  const matched = searchIndex ? shownSections.reduce((n, s) => n + s.rigs.length, 0) : 0;
+  const matched = searchIndex ? new Set(shownSections.flatMap((s) => s.rigs.map((r) => r.id))).size : 0;
   const focusSearch = useCallback(() => {
     const input = searchInput.current;
     if (!input) return;
@@ -353,6 +357,8 @@ export function ListView({
       prefsVersion: loanSync.since,
       rowIds: new Set([
         ...groups.map((g) => g.id),
+        ...trips.map((t) => t.id),
+        ...tripRigs.map((m) => m.id),
         ...criteria.map((c) => c.id),
         ...details.map((d) => d.id),
         ...notes.map((n) => n.id),
@@ -360,7 +366,7 @@ export function ListView({
         ...highlights.map((h) => h.id),
       ]),
     };
-  }, [rigs, rigCriteria, rigGroups, fieldMeta, list.id, members, groups, criteria, details, notes, measurements, highlights, loanSync.since]);
+  }, [rigs, rigCriteria, rigGroups, fieldMeta, list.id, members, groups, criteria, details, notes, measurements, highlights, loanSync.since, trips, tripRigs]);
   const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const firstAsked = useRef(0);
   const refresh = useCallback(() => {
@@ -490,7 +496,7 @@ export function ListView({
       setTimeout(() => setFlash((f) => (f === rigId ? null : f)), 2000);
       requestAnimationFrame(() =>
         requestAnimationFrame(() =>
-          document.getElementById(`rig-${rigId}`)?.scrollIntoView({ behavior: "smooth", block: "start" }),
+          document.getElementById(key?.startsWith("trip:") ? `rig-${rigId}-${key}` : `rig-${rigId}`)?.scrollIntoView({ behavior: "smooth", block: "start" }),
         ),
       );
     },
@@ -1259,6 +1265,7 @@ export function ListView({
         onRecheck={(ids) => void recheck(ids)}
       />
 
+      <TripControls listId={list.id} trips={trips} offline={offline} onChange={refresh} />
       {shownSections.map((section) => {
         // While searching, every section with a match is open, and the rest hide.
         const expanded = searchIndex ? true : isOpen(section.key);
@@ -1287,7 +1294,7 @@ export function ListView({
                 </span>
                 <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-line" />
                 <span className="min-w-6 shrink-0 rounded-full bg-surface px-2 py-0.5 text-center text-xs font-semibold text-muted tabular-nums">
-                  {section.rigs.length}
+                  {section.kind === "trip" ? `${tripRigs.filter((m) => m.trip_id === section.tripId && m.toured).length} toured · ` : ""}{section.rigs.length}
                 </span>
               </button>
             </h2>
@@ -1298,6 +1305,8 @@ export function ListView({
                 {section.rigs.map((rig) => (
                   <RigCard
                     key={rig.id}
+                    instanceSuffix={section.kind === "trip" ? `-${section.key}` : ""}
+                    tripControls={<TripMembership listId={list.id} rigId={rig.id} trips={trips} memberships={tripRigs} tripId={section.kind === "trip" ? section.tripId : undefined} offline={offline || queuedRigIds.has(rig.id)} onChange={refresh} />}
                     rig={rig}
                     flash={flash === rig.id}
                     groups={groups}
@@ -1325,7 +1334,7 @@ export function ListView({
                 <p className="px-1 text-sm text-muted">
                   {section.kind === "group"
                     ? "Nothing here yet. File a rig here with the group menu on its card."
-                    : "No rigs yet. Tap + to add one."}
+                    : section.kind === "trip" ? "Add rigs using Manage trips on any card." : "No rigs yet. Tap + to add one."}
                 </p>
               )
             ) : null}

@@ -110,3 +110,16 @@ describe("activeRigsPerGroup", () => {
     ).toEqual({ g: 2 });
   });
 });
+
+
+it("shows the same rig in trips and its regular group without changing summary totals", () => {
+  const rigs = [rig("r", 50000), rig("s", 10000, "Sold")];
+  const groups = [group("top", 0)];
+  const trip = { id: "t", list_id: "L", name: "Visit", created_at: "2026-01-01" };
+  const member = (id: string) => ({ id, list_id: "L", trip_id: "t", rig_id: id, toured: false });
+  const sections = buildSections(rigs, groups, { r: "top" }, [trip], [member("r"), member("s")]);
+  expect(sections.map(s => s.kind)).toEqual(["trip","group","ungrouped","closed"]);
+  expect(sections[0].rigs.map(r => r.id)).toEqual(["s","r"]);
+  expect(sections[1].rigs.map(r => r.id)).toEqual(["r"]);
+  expect(summarize(rigs, groups, {r:"top"}).total).toBe(2);
+});

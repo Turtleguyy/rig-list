@@ -117,6 +117,8 @@ const STATUS_EYEBROW: Partial<Record<Status, { label: string; className: string 
 };
 
 export function RigCard({
+  instanceSuffix = "",
+  tripControls,
   rig,
   flash,
   groups,
@@ -138,6 +140,8 @@ export function RigCard({
   queued,
   highlights,
 }: {
+  instanceSuffix?: string;
+  tripControls?: ReactNode;
   rig: Rig;
   flash: boolean;
   groups: Group[];
@@ -234,7 +238,7 @@ export function RigCard({
 
   return (
     <article
-      id={`rig-${rig.id}`}
+      id={`rig-${rig.id}${instanceSuffix}`}
       className={`flex scroll-mt-[calc(env(safe-area-inset-top)+3.75rem)] flex-col gap-4 rounded-2xl border border-l-4 border-line bg-surface p-4 shadow-sm ${STATUS_BORDER[rig.status]} ${
         flash ? "ring-2 ring-accent" : ""
       }`}
@@ -442,7 +446,7 @@ export function RigCard({
         offline={offline}
         onChange={actions.setHighlight}
         onOpenNotes={() => {
-          const el = document.getElementById(`notes-${rig.id}`) as HTMLDetailsElement | null;
+          const el = document.getElementById(`notes-${rig.id}${instanceSuffix}`) as HTMLDetailsElement | null;
           if (!el) return;
           el.open = true;
           el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -506,7 +510,7 @@ export function RigCard({
             />
           </Fold>
           <Fold
-            id={`notes-${rig.id}`}
+            id={`notes-${rig.id}${instanceSuffix}`}
             title="Notes"
             peek={rigNotes.length ? (myNote ?? rigNotes[0]).body : "Add yours"}
           >
@@ -532,6 +536,7 @@ export function RigCard({
           </Fold>
       </div>
 
+      {tripControls}
       <div className="flex flex-wrap items-center gap-2">
         <select
           aria-label="Status"

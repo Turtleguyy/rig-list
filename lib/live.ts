@@ -17,6 +17,8 @@ export const LIVE_TABLES = [
   "groups",
   "list_criteria",
   "rig_groups",
+  "trips",
+  "trip_rigs",
   "rig_criteria",
   "rig_details",
   "rig_field_meta",
@@ -34,6 +36,8 @@ export const LIST_FILTER: Partial<Record<(typeof LIVE_TABLES)[number], (listId: 
   groups: (id) => `list_id=eq.${id}`,
   list_criteria: (id) => `list_id=eq.${id}`,
   rig_groups: (id) => `list_id=eq.${id}`,
+  trips: (id) => `list_id=eq.${id}`,
+  trip_rigs: (id) => `list_id=eq.${id}`,
   user_list_prefs: (id) => `list_id=eq.${id}`,
 };
 
@@ -135,6 +139,8 @@ export function concernsList(change: Change, screen: OnScreen): boolean {
       return !del && listId === screen.listId && Number(row.version ?? Infinity) > screen.prefsVersion;
     case "profiles":
       return !!id && screen.memberIds.has(id);
+    case "trips":
+    case "trip_rigs":
     case "groups":
     case "list_criteria":
       return listId !== undefined ? listId === screen.listId : !!id && screen.rowIds.has(id);
